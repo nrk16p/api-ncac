@@ -120,3 +120,32 @@ class TestNamedClearApprovers:
         assert C.clear_named(fund) == ()
         assert C.can_clear_fund(self.ppl(), {}, fund, 5, "690604")
         assert not C.can_clear_fund(self.ppl(), {}, fund, 5, "690261")
+
+
+class TestNamedHead:
+    """27/11/2026 Recruitment-Mass ลาดกระบัง ขั้นหัวหน้าให้พี่เล็ก (610136) คนเดียว ไม่ใช่ชั้นต่ำสุดตามสายงาน"""
+    REC, HR_DIV = 22, 9
+    LEK = person("610136", 20, 5, dept=REC, division=HR_DIV, site=2)
+    SUP = person("660337", 21, 3, dept=REC, division=HR_DIV, site=2)
+    STAFF = person("690578", 22, 1, dept=REC, division=HR_DIV, site=2)
+    SRB_STAFF = person("680378", 23, 1, dept=REC, division=HR_DIV, site=3)
+    HOLDER = person("630039", 24, 5, dept=24, division=HR_DIV, site=2)
+
+    def ppl(self):
+        return people(self.LEK, self.SUP, self.STAFF, self.SRB_STAFF, self.HOLDER, CEO)
+
+    def test_lek_is_the_head_and_gets_the_email(self):
+        assert C.named_heads(self.ppl(), "690578") == ("610136",)
+        assert C.can_head(self.ppl(), {}, "690578", "630039", "610136")
+        assert [p["employee_id"] for p in C.head_notify(self.ppl(), {}, "690578", "630039")] == ["610136"]
+
+    def test_the_supervisor_and_the_ceo_no_longer_may(self):
+        for eid in ("660337", "360002"):
+            assert not C.can_head(self.ppl(), {}, "690578", "630039", eid)
+
+    def test_other_sites_keep_the_chain(self):
+        assert C.named_heads(self.ppl(), "680378") == ()
+
+    def test_lek_own_claim_goes_up_his_line(self):
+        assert C.named_heads(self.ppl(), "610136") == ()
+        assert not C.can_head(self.ppl(), {}, "610136", "630039", "610136")

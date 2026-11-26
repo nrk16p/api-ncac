@@ -110,12 +110,37 @@ def head_rule(people: Mapping[str, Mapping], mappings: Mapping[str, Iterable[int
     return toa_required_level(tiers, requester.get("level"), amount), ()
 
 
+# ---- หัวหน้าที่กำหนดตามแผนก+สาขาของผู้ขอเบิก (ผู้ใช้สั่ง 27/11/2026 จากตาราง UAT) ----
+# แผนกที่อยู่ในรายการนี้ ขั้นหัวหน้าไม่ดูชั้นต่ำสุดตามสายงาน: กดได้และได้อีเมลเฉพาะคนที่กำหนด (กับ superadmin ที่ route)
+# ผู้ขอเบิกเป็นคนที่กำหนดเอง = ใช้สายงานปกติ (ห้ามอนุมัติใบตัวเอง) · การข้ามขั้นหัวหน้าตาม TOA ของเจ้าของเงินสดไม่เปลี่ยน
+# key = (department_id, site_id) ของผู้ขอเบิก
+HEAD_OVERRIDES: dict = {
+    (22, 2): ("610136",),  # Recruitment - Mass ลาดกระบัง → พี่เล็ก ศักดิ์ดาเดช แสงดิษฐ
+}
+
+
+def named_heads(people: Mapping[str, Mapping], requester_id: Optional[str]) -> tuple:
+    """คนที่กำหนดให้เป็นหัวหน้าของผู้ขอเบิกคนนี้ (ว่าง = ตามสายงาน)"""
+    requester = people.get(requester_id) if requester_id else None
+    if requester is None:
+        return ()
+    try:
+        key = (int(requester.get("department_id")), int(requester.get("site_id")))
+    except (TypeError, ValueError):
+        return ()
+    heads = tuple(h for h in HEAD_OVERRIDES.get(key, ()) if h != str(requester_id))
+    return heads
+
+
 def can_head(people: Mapping[str, Mapping], mappings: Mapping[str, Iterable[int]], requester_id: str,
              holder_id: Optional[str], approver_id: str, tiers: Iterable[Mapping] = (), amount=None) -> bool:
     requester = people.get(requester_id)
     approver = people.get(approver_id)
     if requester is None or approver is None:
         return False
+    named = named_heads(people, requester_id)
+    if named:
+        return str(approver_id) in named
     required, excluded = head_rule(people, mappings, requester_id, holder_id, tiers, amount)
     return rules.may_approve(list(people.values()), approver, requester, required, mappings, excluded)
 
@@ -126,6 +151,9 @@ def head_notify(people: Mapping[str, Mapping], mappings: Mapping[str, Iterable[i
     requester = people.get(requester_id)
     if requester is None:
         return []
+    named = named_heads(people, requester_id)
+    if named:
+        return [people.get(eid) or {"employee_id": eid} for eid in named]
     required, excluded = head_rule(people, mappings, requester_id, holder_id, tiers, amount)
     eligible = rules.eligible_approvers(list(people.values()), requester, required, mappings, excluded)
     return rules.notify_approvers(eligible, required, requester=requester)
