@@ -64,6 +64,8 @@ class TestStoredPerRow:
         assert ClaimItemIn(event_date=date(2026, 10, 20), rate=1, driver_role="พจร.").driver_role == "พจร."
         with pytest.raises(ValidationError):
             ClaimItemIn(event_date=date(2026, 10, 20), rate=1, driver_role="คนขับ")
+        # 27/11/2026 ค่าทางด่วน/ค่าเดินทางเลือก พนักงาน ได้
+        assert ClaimItemIn(event_date=date(2026, 10, 20), rate=1, driver_role="พนักงาน").driver_role == "พนักงาน"
 
     def test_schema_takes_only_wms_tire_positions(self):
         row = ClaimItemIn(event_date=date(2026, 10, 20), rate=1, tire_position=" ra1, RA2 ,f3 ")
@@ -316,3 +318,11 @@ class TestClaimCarriesItsOpenTime:
         claim = _open(db_session, claim_payload, _row())
         out = R.get_claim(claim.form_id, db=db_session)
         assert isinstance(out["created_at"], str) and out["created_at"][:4].isdigit()
+
+
+def test_an_employee_row_does_not_pick_an_expense_code():
+    """พนักงาน (ไม่ใช่คนขับ) ไม่ทำให้ได้รหัส 2100/3200 — ใช้รหัสแผนกผู้เบิกแทน (27/11/2026)"""
+    from services.finance.petty_cost_centers import expense_code_for
+    assert expense_code_for("2A03", [{"driver_role": "พนักงาน"}]) is None
+    assert expense_code_for("3A03", [{"driver_role": "พนักงาน"}]) is None
+    assert expense_code_for("3B02", [{"driver_role": "พนักงาน"}, {"driver_role": "พจร."}]) == "3500"

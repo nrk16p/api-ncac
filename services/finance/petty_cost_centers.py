@@ -18,7 +18,8 @@ def expense_code_for(cost_center: str | None, items) -> str | None:
     digit = code[0] if code and code[0] in "23" else None
     if digit is None:
         return None
-    roles = {(r.get("driver_role") or "").strip() for r in items if (r.get("driver_role") or "").strip()}
+    # พนักงาน (ไม่ใช่คนขับ) ไม่บอกรหัส — นับเฉพาะ พจส./พจร. (27/11/2026) ไม่งั้นได้ 2100 ขนส่งทั้งที่ไม่ใช่งานรถ
+    roles = {(r.get("driver_role") or "").strip() for r in items} & {"พจส.", "พจร."}
     fleets = {(r.get("fleet") or "").strip() for r in items if (r.get("fleet") or "").strip()}
     if "พจร." in roles:
         return f"{digit}500"
