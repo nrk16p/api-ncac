@@ -343,14 +343,24 @@ def fund_balance(db: Session, fund_id: int) -> dict:
         raise LookupError("ไม่พบกองทุน")
     outstanding = advance_outstanding(db, fund.holder_employee_id)
     committed = petty_committed(db, fund.holder_employee_id)
+    money = fund_money(outstanding, fund.fund_limit)
     return {
         "fund_id": fund.id,
         "holder_employee_id": fund.holder_employee_id,
         "advance_outstanding": outstanding,
+        "fund_money": money,
         "petty_committed": committed,
-        "available": (outstanding - committed).quantize(Decimal("0.01")),
+        "available": (money - committed).quantize(Decimal("0.01")),
         "fund_limit": fund.fund_limit,
     }
+
+
+def fund_money(outstanding: Decimal, fund_limit) -> Decimal:
+    """เงินในกองเงินสดย่อย = ยอด Advance ที่ค้างของเจ้าของเงินสด แต่ไม่เกินวงเงินของกอง (UAT 29/11/2026 "ยอดคงเหลือเพี้ยน")
+    Advance ที่เบิกไปทำอย่างอื่นไม่ถูกนับเกินวงเงิน · ไม่แตะข้อมูล Advance (advance_outstanding ยังส่งค่าจริง) · ไม่มีวงเงิน = ไม่ตัด"""
+    if fund_limit is None:
+        return outstanding
+    return min(outstanding, Decimal(str(fund_limit))).quantize(Decimal("0.01"))
 
 
 def line_context(db: Session, fresh: bool = True):

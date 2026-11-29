@@ -84,6 +84,23 @@ class TestFundBalance:
         assert bal["petty_committed"] == Decimal("1640.00")
         assert bal["available"] == Decimal("3360.00")
 
+    def test_advance_above_the_limit_counts_only_up_to_the_limit(self, db_session, fund, claim_payload,
+                                                                 weigh_items, seq_stub, frozen_bkk):
+        # UAT 29/11/2026: เจ้าของเงินสดมี Advance ค้าง 220,000 แต่วงเงิน 60,000 — กองต้องไม่โชว์เกินวงเงิน
+        fund.fund_limit = Decimal("3000")
+        db_session.commit()
+        _paid_advance(db_session, "ADV-2609-012", "5000")
+        claim = repo.create_claim(db_session, claim_payload(), weigh_items, actor="55555")
+        repo.set_status(db_session, claim, L.APPROVED, "12345", "APPROVE")
+        bal = repo.fund_balance(db_session, fund.id)
+        assert bal["advance_outstanding"] == Decimal("5000.00")  # ค่าจริงของ Advance ไม่เปลี่ยน
+        assert bal["fund_money"] == Decimal("3000.00")
+        assert bal["available"] == Decimal("1360.00")
+
+    def test_below_the_limit_or_no_limit_is_unchanged(self):
+        assert repo.fund_money(Decimal("2000"), Decimal("50000")) == Decimal("2000")
+        assert repo.fund_money(Decimal("220000"), None) == Decimal("220000")
+
     def test_available_can_go_negative(self, db_session, fund, claim_payload, weigh_items,
                                        seq_stub, frozen_bkk):
         claim = repo.create_claim(db_session, claim_payload(), weigh_items, actor="55555")
