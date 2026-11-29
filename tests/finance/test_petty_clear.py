@@ -95,14 +95,14 @@ class TestNamedClearApprovers:
         return people(self.FANG, self.NUN, self.POO, self.MANAGER, CEO)
 
     def test_the_lat_krabang_accounting_fund_is_named(self):
-        assert C.clear_named(self.LKB_ACC) == ("690261", "600181")
+        assert C.clear_named(self.LKB_ACC) == ("690261",)
 
-    def test_nun_and_poo_may_approve_below_the_line_level(self):
-        for eid in ("690261", "600181"):
-            assert C.can_clear_fund(self.ppl(), {}, self.LKB_ACC, 5, eid)
+    def test_nun_may_approve_below_the_line_level(self):
+        assert C.can_clear_fund(self.ppl(), {}, self.LKB_ACC, 5, "690261")
 
-    def test_nobody_else_in_the_line_may(self):
-        for eid in ("690604", "360002", "610055"):
+    def test_nobody_else_may_not_even_poo(self):
+        # 29/11/2026 แยกตามศูนย์: พี่ปู (สระบุรี) ไม่กดรอบของลาดกระบังแล้ว
+        for eid in ("600181", "690604", "360002", "610055"):
             assert not C.can_clear_fund(self.ppl(), {}, self.LKB_ACC, 5, eid)
 
     def test_email_goes_to_nun_only(self):
