@@ -149,3 +149,25 @@ class TestNamedHead:
     def test_lek_own_claim_goes_up_his_line(self):
         assert C.named_heads(self.ppl(), "610136") == ()
         assert not C.can_head(self.ppl(), {}, "610136", "630039", "610136")
+
+
+class TestNamedHeadHq:
+    """29/11/2026 Compensation & Benefits สนญ. ขั้นหัวหน้าให้กวินทัศน์ (690309) คนเดียว"""
+    CB, HR_DIV = 7, 9
+    GAVIN = person("690309", 30, 5, dept=CB, division=HR_DIV, site=1)
+    ASST = person("550067", 31, 4, dept=CB, division=HR_DIV, site=1)
+    SUP = person("660367", 32, 3, dept=CB, division=HR_DIV, site=1)
+    STAFF = person("670614", 33, 1, dept=CB, division=HR_DIV, site=1)
+
+    def ppl(self):
+        return people(self.GAVIN, self.ASST, self.SUP, self.STAFF, CEO)
+
+    def test_every_cb_requester_goes_to_gavin(self):
+        for eid in ("670614", "660367", "550067"):
+            assert [p["employee_id"] for p in C.head_notify(self.ppl(), {}, eid, "680179")] == ["690309"]
+            assert C.can_head(self.ppl(), {}, eid, "680179", "690309")
+            assert not C.can_head(self.ppl(), {}, eid, "680179", "550067" if eid != "550067" else "660367")
+
+    def test_gavin_own_claim_goes_up_his_line(self):
+        assert C.named_heads(self.ppl(), "690309") == ()
+        assert C.can_head(self.ppl(), {}, "690309", "680179", "360002")

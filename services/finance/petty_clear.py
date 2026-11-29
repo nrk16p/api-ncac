@@ -116,6 +116,7 @@ def head_rule(people: Mapping[str, Mapping], mappings: Mapping[str, Iterable[int
 # key = (department_id, site_id) ของผู้ขอเบิก
 HEAD_OVERRIDES: dict = {
     (22, 2): ("610136",),  # Recruitment - Mass ลาดกระบัง → พี่เล็ก ศักดิ์ดาเดช แสงดิษฐ
+    (7, 1): ("690309",),   # Compensation & Benefits สนญ. → กวินทัศน์ เมธาวัชร์ทวีพร (ผู้ใช้สั่ง 29/11/2026)
 }
 
 
