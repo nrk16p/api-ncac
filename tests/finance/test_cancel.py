@@ -31,7 +31,10 @@ def test_cancelled_is_a_terminal_status_with_a_thai_label():
     assert L.CANCELLED in L.ALL_STATUSES
     assert L.derive_status("Approved", L.FIN_CANCELLED, None, date(2026, 11, 4)) == (L.CANCELLED, False)
     assert L.derive_status("Approved", L.FIN_CANCELLED, date(2026, 1, 1), date(2026, 11, 4)) == (L.CANCELLED, False)
-    assert L.status_condition_spec(L.CANCELLED) == {"approve": ["Approved"], "fin": [L.FIN_CANCELLED], "fin_null": False}
+    # ยกเลิกได้ทั้งใบที่อนุมัติแล้ว และใบที่ถูกตีกลับ/ดึงกลับระหว่างรออนุมัติ (01/12/2026)
+    assert L.status_condition_spec(L.CANCELLED) == {"approve": ["Approved", "In Progress"], "fin": [L.FIN_CANCELLED],
+                                                    "fin_null": False}
+    assert L.derive_status("In Progress", L.FIN_CANCELLED, None, date(2026, 11, 4)) == (L.CANCELLED, False)
 
 
 def test_cancelled_amount_is_never_outstanding():

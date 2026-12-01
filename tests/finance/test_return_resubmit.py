@@ -56,7 +56,9 @@ _APPROVED_MAP = {
 @pytest.mark.parametrize("status_approve", ("In Progress", "Approved", "Rejected"))
 def test_derive_status_every_combination(status_approve, fin_status):
     expected = {"In Progress": L.PENDING_APPROVAL, "Rejected": L.REJECTED}.get(status_approve)
-    if expected is None:
+    if status_approve == "In Progress" and fin_status in (L.FIN_RETURNED, L.FIN_CANCELLED):
+        expected = _APPROVED_MAP[fin_status]  # ตีกลับ/ดึงกลับระหว่างรออนุมัติ (01/12/2026)
+    elif expected is None:
         expected = _APPROVED_MAP[fin_status]
     assert L.derive_status(status_approve, fin_status, None, TODAY) == (expected, False)
 

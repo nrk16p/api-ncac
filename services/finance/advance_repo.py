@@ -218,7 +218,7 @@ def serialize_advance(sub, adv, request, people, acc_names, today, clear_items=N
 
 
 def _scoped_query(db, entities, *, employee_id=None, acc_code=None, date_from=None, date_to=None,
-                  cost_center=None, q=None, department=None):
+                  cost_center=None, q=None, department=None, submission_ids=None):
     """Advance submissions (+ optional fin row) in scope. date_from/date_to filter form_submissions.created_at by
     Bangkok calendar day — the same field the FE month filter uses (toBkkYM(item.created_at))."""
     query = (
@@ -230,6 +230,8 @@ def _scoped_query(db, entities, *, employee_id=None, acc_code=None, date_from=No
     )
     if employee_id:
         query = query.filter(FormSubmission.created_by == employee_id)
+    if submission_ids is not None:  # ผู้อนุมัติดูใบในสายตัวเอง: ไม่มีสักใบ = ว่าง ไม่ใช่ทั้งหมด
+        query = query.filter(FormSubmission.id.in_(list(submission_ids)) if submission_ids else false())
     if acc_code:
         query = query.filter(FinAdvance.acc_code == acc_code)
     if date_from:
@@ -298,6 +300,9 @@ def status_clause(statuses):
             if spec["fin_null"]:
                 fin.append(FinAdvance.id.is_(None))
             parts.append(or_(*fin))
+        if spec.get("fin_not"):
+            parts.append(or_(FinAdvance.id.is_(None), FinAdvance.fin_status.is_(None),
+                             FinAdvance.fin_status.notin_(spec["fin_not"])))
         clauses.append(and_(*parts))
     return or_(*clauses) if clauses else false()
 
@@ -356,11 +361,12 @@ def list_advances(db, *, status=None, overdue=None, employee_id=None, acc_code=N
 
 def list_advances_page(db, *, page, page_size, statuses=None, overdue=None, employee_id=None, acc_code=None,
                        date_from=None, date_to=None, cost_center=None, q=None, department=None,
-                       sort="desc"):
+                       sort="desc", submission_ids=None):
     """Server-side paging (v3 §9): status/overdue/search filtering and paging run in SQL. Queries: summary
     GROUP BY, total count, one page, then one batch each for values, people, accounts and clear items."""
     scope = dict(employee_id=employee_id, acc_code=acc_code, date_from=date_from, date_to=date_to,
-                 cost_center=logic.clean_text(cost_center), q=q, department=logic.clean_text(department))
+                 cost_center=logic.clean_text(cost_center), q=q, department=logic.clean_text(department),
+                 submission_ids=submission_ids)
     today = today_bkk()
     overdue_flag = case((overdue_clause(today), 1), else_=0)
     overdue_paid = case((overdue_clause(today), FinAdvance.amount_paid), else_=0)

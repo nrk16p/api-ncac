@@ -19,14 +19,14 @@ from services.finance import approval_repo as AR  # noqa: E402
 
 APPROVES = ("In Progress", "Rejected", "Approved")
 FINS = [None, "VOUCHERED", "VOUCHER_REJECTED", "RETURNED", "RESUBMITTED", "PAID", "CLEARING_SUBMITTED",
-        "SENT_BACK", "CLOSED"]
+        "SENT_BACK", "CLOSED", "CANCELLED"]
 
 
 def spec_matches(spec, approve, fin):
     if spec is None or approve not in spec["approve"]:
         return False
     if spec["fin"] is None:
-        return True
+        return fin is None or fin not in spec.get("fin_not", ())
     return (fin is None and spec["fin_null"]) or (fin is not None and fin in spec["fin"])
 
 

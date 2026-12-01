@@ -19,7 +19,7 @@ from models.master_model import FormApprovalLog
 from models.user_model import User
 from schemas.finance_schema import (
     ClearApproveIn, ClearRejectIn, DocNumbersIn, UseDateIn,
-    AccountCreate, AccountUpdate, CancelIn, ClearIn, ConfirmIn, ExtraProofIn, OverdueRemindIn, PayIn, RejectVoucherIn, ResubmitIn, ReturnIn, SendBackIn,
+    AccountCreate, AccountUpdate, ApproverReturnIn, CancelIn, WithdrawIn, ClearIn, ConfirmIn, ExtraProofIn, OverdueRemindIn, PayIn, RejectVoucherIn, ResubmitIn, ReturnIn, SendBackIn,
     VoucherIn,
 )
 from services.finance import advance_guard
@@ -190,6 +190,39 @@ def list_advances(
         department=logic.clean_text(department), sort=sort)
 
 
+@router.get("/advances/team")
+def list_team_advances(
+    employee_id: str,
+    status: Optional[str] = None,
+    overdue: Optional[bool] = None,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    cost_center: Optional[str] = None,
+    q: Optional[str] = None,
+    department: Optional[str] = None,
+    sort: Optional[str] = Query("desc"),
+    page: int = Query(1, ge=1, le=1_000_000),
+    page_size: Optional[str] = Query(str(logic.PAGE_SIZE_DEFAULT)),
+    db: Session = Depends(get_db),
+):
+    """ผู้อนุมัติดูใบเบิกของคนที่ตัวเองมีสิทธิ์อนุมัติ ทุกสถานะ (ผู้ใช้สั่ง 01/12/2026) — paged shape เดียวกับ /advances
+    ขอบเขตจาก approval_repo.team_submission_ids · ไม่มีสิทธิ์อนุมัติใคร = รายการว่าง"""
+    page_size_n = logic.parse_page_size(page_size)
+    if page_size_n is None:
+        raise HTTPException(status_code=422, detail=f"page_size ต้องเป็นตัวเลข {1}..{logic.PAGE_SIZE_MAX}")
+    sort = "desc" if sort is None else sort
+    if sort not in ("asc", "desc"):
+        raise HTTPException(status_code=422, detail="sort ต้องเป็น asc หรือ desc")
+    statuses, unknown = logic.parse_status_list(status)
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"สถานะไม่ถูกต้อง: {', '.join(unknown)}")
+    ids = approval_repo.team_submission_ids(db, employee_id)
+    return repo.list_advances_page(
+        db, page=page, page_size=page_size_n, statuses=statuses, overdue=overdue, date_from=date_from,
+        date_to=date_to, cost_center=logic.clean_text(cost_center), q=logic.clean_q(q),
+        department=logic.clean_text(department), sort=sort, submission_ids=ids)
+
+
 @router.get("/summary")
 def summary(db: Session = Depends(get_db)):
     return repo.outstanding_summary(db)
@@ -244,6 +277,15 @@ def get_advance(form_id: str, db: Session = Depends(get_db)):
         except logic.AdvanceRuleError:
             pass
     return detail
+
+
+@router.get("/advances/{form_id}/team-access")
+def advance_team_access(form_id: str, employee_id: str, db: Session = Depends(get_db)):
+    """ผู้อนุมัติคนนี้เปิดดูใบนี้ได้ไหม (กติกาเดียวกับ /advances/team) — FE ใช้กันหน้า detail และไฟล์แนบ"""
+    sub = repo.get_advance_submission(db, form_id)
+    if sub is None:
+        raise HTTPException(status_code=404, detail="ไม่พบรายการเบิกเงิน")
+    return {"allowed": sub.id in approval_repo.team_submission_ids(db, employee_id)}
 
 
 @router.get("/advances/{form_id}/approvers")
@@ -463,6 +505,82 @@ def cancel_advance(form_id: str, body: CancelIn, background_tasks: BackgroundTas
     return detail
 
 
+WITHDRAW_LOG = "WITHDRAW"
+APPROVER_RETURN_LOG = "APPROVER_RETURN"
+# fin log actions that put the request back with the requester; resubmit diffs the edit against their snapshot
+SEND_BACK_TO_REQUESTER_LOGS = ("RETURN", WITHDRAW_LOG, APPROVER_RETURN_LOG)
+
+
+def _back_to_requester(db: Session, sub, adv, *, log_action: str, remark, action_by: str, actor_user_id: int):
+    """ใบกลับไปอยู่ที่ผู้เบิก (RETURNED) ก่อนบัญชีตั้งเบิก: เหมือนบัญชีตีกลับ แต่สถานะอนุมัติไม่เปลี่ยน (In Progress ก็ยัง
+    In Progress) ผู้เบิกแก้แล้วส่งใหม่ = อนุมัติใหม่ตั้งแต่ขั้นแรก · log: fin log + RETURNED marker (level_no 0)"""
+    values = {"fin_status": logic.FIN_RETURNED, "voucher_no": None, "voucher_date": None}
+    before = _snapshot(adv, RETURN_FIELDS)
+    if adv is None:
+        adv = FinAdvance(submission_id=sub.id, form_id=sub.form_id, fin_status=logic.FIN_RETURNED)
+        db.add(adv)
+    for field, value in values.items():
+        setattr(adv, field, value)
+    try:
+        db.flush()
+    except IntegrityError as exc:  # a concurrent voucher/return created the row first
+        db.rollback()
+        raise _integrity_error(exc)
+    changes = logic.diff_fields(before, values)
+    changes["snapshot"] = _request_snapshot(sub.form, sub.values)
+    changes["status_approve"] = sub.status_approve
+    db.add(FinAdvanceLog(advance_id=adv.id, action=log_action, changes=changes, remark=remark, action_by=action_by))
+    db.add(FormApprovalLog(submission_id=sub.id, level_no=0, action=approval_rules.MARKER_RETURNED,
+                           action_by=actor_user_id, remark=remark))
+
+
+@router.put("/advances/{form_id}/withdraw")
+def withdraw_advance(form_id: str, body: WithdrawIn, db: Session = Depends(get_db)):
+    """ผู้เบิกดึงใบกลับมาแก้ (ผู้ใช้สั่ง 01/12/2026) ตอนรออนุมัติ หรืออนุมัติแล้วแต่บัญชียังไม่ตั้งเบิก — ไม่ต้องยกเลิกแล้วเปิดเลขใหม่
+    ใบไปที่ ตีกลับให้ผู้เบิกแก้ไข ใช้เลขเดิม แก้แล้วกดส่งใหม่ (อนุมัติใหม่ตั้งแต่ขั้นแรก) · ไม่ส่งอีเมล"""
+    sub, adv, status = _load_for_update(db, form_id)
+    try:
+        logic.check_withdraw(status, is_owner=(body.action_by == sub.created_by))
+    except logic.AdvanceRuleError as exc:
+        raise _rule_error(exc)
+    requester = db.query(User).filter(User.employee_id == sub.created_by).first()
+    if requester is None:
+        raise HTTPException(status_code=403, detail="ไม่พบข้อมูลผู้ขอเบิกในระบบ")
+    remark = (body.remark or "").strip() or None
+    _back_to_requester(db, sub, adv, log_action=WITHDRAW_LOG, remark=remark, action_by=body.action_by,
+                       actor_user_id=requester.id)
+    return _commit_and_return(db, form_id)
+
+
+@router.put("/advances/{form_id}/approver-return")
+def approver_return_advance(form_id: str, body: ApproverReturnIn, background_tasks: BackgroundTasks,
+                            db: Session = Depends(get_db)):
+    """ผู้อนุมัติตีกลับให้ผู้เบิกแก้ (ผู้ใช้สั่ง 01/12/2026) แทนการไม่อนุมัติแล้วให้เปิดเลขใหม่ ต้องมีเหตุผล
+    ใครทำได้: รออนุมัติ = คนที่อนุมัติขั้นปัจจุบันได้ หรือคนที่อนุมัติขั้นก่อนหน้าในรอบนี้ไปแล้ว ·
+    อนุมัติครบแล้ว (รอตั้งเบิก) = คนที่ลงชื่ออนุมัติในรอบนี้ · superadmin ได้ทุกใบ (ยกเว้นใบตัวเอง)"""
+    sub, adv, status = _load_for_update(db, form_id)
+    try:
+        logic.check_approver_return(status, remark=body.remark)
+    except logic.AdvanceRuleError as exc:
+        raise _rule_error(exc)
+    approver = db.query(User).filter(User.employee_id == body.action_by).first()
+    if approver is None or body.action_by == sub.created_by:
+        raise HTTPException(status_code=403, detail="คุณไม่มีสิทธิ์ตีกลับคำขอนี้")
+    allowed = (approval_rules.is_superadmin(body.action_by)
+               or approval_repo.approved_in_current_round(db, sub, approver.id))
+    if not allowed and status == logic.PENDING_APPROVAL:
+        allowed = approval_repo.approval_decision(db, sub, body.action_by)["allowed"]
+    if not allowed:
+        raise HTTPException(status_code=403, detail="คุณไม่มีสิทธิ์ตีกลับคำขอนี้")
+    remark = body.remark.strip()
+    _back_to_requester(db, sub, adv, log_action=APPROVER_RETURN_LOG, remark=remark, action_by=body.action_by,
+                       actor_user_id=approver.id)
+    detail = _commit_and_return(db, form_id)
+    mail.queue_event(background_tasks, db, mail.APPROVER_RETURNED, sub, remark=remark,
+                     approver_name=repo._full_name(approver))
+    return detail
+
+
 @router.put("/advances/{form_id}/resubmit")
 def resubmit_advance(form_id: str, body: ResubmitIn, background_tasks: BackgroundTasks,
                      db: Session = Depends(get_db)):
@@ -487,7 +605,7 @@ def resubmit_advance(form_id: str, body: ResubmitIn, background_tasks: Backgroun
         raise HTTPException(status_code=400, detail=str(exc))
     post = _request_snapshot(sub.form, merged)
     returned = (db.query(FinAdvanceLog)
-                .filter(FinAdvanceLog.advance_id == adv.id, FinAdvanceLog.action == "RETURN")
+                .filter(FinAdvanceLog.advance_id == adv.id, FinAdvanceLog.action.in_(SEND_BACK_TO_REQUESTER_LOGS))
                 .order_by(FinAdvanceLog.id.desc()).first())
     base = ((returned.changes or {}).get("snapshot") if returned is not None else None) or pre
     request_changes = _pairs(base, post)  # request field → [value at the return, value now]

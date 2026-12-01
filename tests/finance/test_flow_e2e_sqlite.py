@@ -670,6 +670,93 @@ def test_return_resubmit_reapprove_with_superadmin(api):
     assert a.status(fid) == "AWAITING_PAYMENT"
 
 
+def test_requester_withdraws_before_voucher_then_resubmits(api):
+    """ผู้เบิกดึงใบกลับมาแก้เองได้ ทั้งตอนรออนุมัติและตอนอนุมัติแล้วแต่บัญชียังไม่ตั้งเบิก ใช้เลขเดิม (01/12/2026)"""
+    a = api
+    fid = a.submit(4000)                                    # 6.6: ขั้นเดียว lv3
+    a.mails()
+    a.put(fid, "withdraw", {"action_by": LEAD}, expect=403)   # ไม่ใช่เจ้าของ
+    d = a.put(fid, "withdraw", {"action_by": REQ})
+    assert d["status"] == "RETURNED" and d["form_id"] == fid
+    assert a.mails() == {} or not any("รอท่าน" in str(k) for k in a.mails())
+    assert fid not in [x["form_id"] for x in a.c.get("/finance/approvals/pending", params={"employee_id": LEAD}).json()]
+    a.approve(fid, LEAD, expect=400)                         # ค้างที่ผู้เบิก อนุมัติไม่ได้
+    a.reject(fid, LEAD, expect=400)
+    a.put(fid, "withdraw", {"action_by": REQ}, expect=409)    # ดึงซ้ำไม่ได้
+
+    d = a.put(fid, "resubmit", {"action_by": REQ})
+    assert d["status"] == "PENDING_APPROVAL"
+    a.approve(fid, LEAD)
+    assert a.status(fid) == "AWAITING_VOUCHER"
+
+    d = a.put(fid, "withdraw", {"action_by": REQ, "remark": "ยอดผิด"})   # อนุมัติแล้ว บัญชียังไม่ตั้งเบิก
+    assert d["status"] == "RETURNED"
+    assert a.c.put(f"/finance/advances/{fid}/voucher", json={"action_by": FV, "voucher_no": "PV-1",
+                                                             "voucher_date": today().isoformat()}).status_code != 200
+    a.put(fid, "resubmit", {"action_by": REQ})
+    a.approve(fid, LEAD)
+    a.voucher(fid)
+    a.put(fid, "withdraw", {"action_by": REQ}, expect=409)    # ตั้งเบิกแล้ว ถอยไม่ได้
+
+
+def test_approver_sends_back_for_edit(api):
+    """ผู้อนุมัติตีกลับให้ผู้เบิกแก้แทนการไม่อนุมัติ ได้จนกว่าบัญชีจะตั้งเบิก ต้องมีเหตุผล (01/12/2026)"""
+    a = api
+    fid = a.submit(12000)                                   # 6.5: lv3 แล้ว lv5
+    a.mails()
+    a.put(fid, "approver-return", {"action_by": REQ, "remark": "แก้ยอด"}, expect=403)  # ผู้เบิกเองใช้ปุ่มนี้ไม่ได้
+    a.put(fid, "approver-return", {"action_by": FV, "remark": "แก้ยอด"}, expect=403)
+    a.put(fid, "approver-return", {"action_by": LEAD, "remark": " "}, expect=400)
+    d = a.put(fid, "approver-return", {"action_by": LEAD, "remark": "แนบใบเสนอราคาด้วย"})
+    assert d["status"] == "RETURNED"
+    got = a.mails()
+    assert_mails(got, {legacy(fid, "ผู้อนุมัติตีกลับให้แก้ไข"): ([email_of(REQ)], [])})
+    assert any(l["action"] == "APPROVER_RETURN" and l["remark"] == "แนบใบเสนอราคาด้วย" for l in d["fin_logs"])
+
+    a.put(fid, "resubmit", {"action_by": REQ})
+    a.approve(fid, LEAD)                                    # ขั้น 1 ผ่าน รอขั้น 2
+    assert a.status(fid) == "PENDING_APPROVAL"
+    d = a.put(fid, "approver-return", {"action_by": LEAD, "remark": "ขอแก้อีกรอบ"})  # คนที่อนุมัติขั้นก่อนแล้ว ถอยได้
+    assert d["status"] == "RETURNED"
+
+    a.put(fid, "resubmit", {"action_by": REQ})
+    a.approve(fid, LEAD)
+    a.approve(fid, MGR)
+    assert a.status(fid) == "AWAITING_VOUCHER"
+    a.put(fid, "approver-return", {"action_by": DCEO, "remark": "x"}, expect=403)  # ไม่ได้อนุมัติรอบนี้
+    d = a.put(fid, "approver-return", {"action_by": MGR, "remark": "งบเดือนนี้เต็ม แยกใบ"})
+    assert d["status"] == "RETURNED"
+    a.put(fid, "cancel", {"action_by": FV, "remark": "ผู้เบิกไม่ส่งกลับ"})
+    assert a.status(fid) == "CANCELLED"
+
+
+def test_approver_team_view_lists_every_status(api):
+    """ผู้อนุมัติเห็นใบของคนที่ตัวเองมีสิทธิ์อนุมัติทุกสถานะ (01/12/2026)"""
+    a = api
+    small = a.submit(1500)                                  # 6.7: lv2 — LEAD (lv3) อนุมัติได้
+    big = a.submit(12000)                                   # 6.5: lv3 แล้ว lv5
+    a.approve(big, LEAD)
+    a.approve(big, MGR)
+    a.voucher(big)
+
+    def team(who, **params):
+        r = a.c.get("/finance/advances/team", params={"employee_id": who, **params})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    got = team(LEAD)
+    ids = {x["form_id"] for x in got["items"]}
+    assert {small, big} <= ids and got["total"] == len(ids)
+    assert {x["form_id"]: x["status"] for x in got["items"]}[big] == "AWAITING_PAYMENT"
+    assert [x["form_id"] for x in team(LEAD, status="AWAITING_PAYMENT")["items"]] == [big]
+    assert team(MGR)["total"] >= 1 and big in {x["form_id"] for x in team(MGR)["items"]}
+    assert team(REQ)["total"] == 0                          # ใบของตัวเองไม่นับ ไม่มีลูกทีม
+    assert team(FX)["total"] == 0                           # คนนอกสาย
+    assert team(SUPER)["total"] >= 2
+    assert a.c.get(f"/finance/advances/{big}/team-access", params={"employee_id": LEAD}).json() == {"allowed": True}
+    assert a.c.get(f"/finance/advances/{big}/team-access", params={"employee_id": FX}).json() == {"allowed": False}
+
+
 def test_superadmin_can_take_each_step_and_clearing(api):
     a = api
     fid = a.submit(12000)             # 6.5 → ขั้น lv3 แล้ว lv5

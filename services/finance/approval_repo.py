@@ -5,13 +5,15 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from models.finance_model import FinApprovalTier
+from sqlalchemy import or_
+
+from models.finance_model import FinAdvance, FinApprovalTier
 from models.form_approver_division import FormApproverDivision
 from models.master_model import FormApprovalLog, FormMaster, FormSubmission
 from models.user_model import Department, Position, User
 from services.finance import advance_repo
 from services.finance import approval_logic as rules
-from services.finance.advance_logic import AdvanceRuleError
+from services.finance.advance_logic import IN_APPROVAL_FIN_STATUSES, AdvanceRuleError
 
 
 @dataclass
@@ -220,14 +222,84 @@ def suggested_approvers(db, submission) -> dict:
 
 
 def _in_progress_advances(db):
+    """In Progress advances still waiting for an approver: one sent back / withdrawn to the requester (fin row
+    RETURNED or CANCELLED while In Progress) sits with the requester, not in anyone's queue."""
     return (
         db.query(FormSubmission)
         .join(FormMaster, FormMaster.id == FormSubmission.form_master_id)
+        .outerjoin(FinAdvance, FinAdvance.submission_id == FormSubmission.id)
         .filter(FormMaster.form_type == advance_repo.ADVANCE_FORM_TYPE,
-                FormSubmission.status_approve == "In Progress")
+                FormSubmission.status_approve == "In Progress",
+                or_(FinAdvance.id.is_(None), FinAdvance.fin_status.is_(None),
+                    FinAdvance.fin_status.notin_(IN_APPROVAL_FIN_STATUSES)))
         .order_by(FormSubmission.id.desc())
         .all()
     )
+
+
+def is_with_requester(db, submission) -> bool:
+    """ใบ In Progress ที่ถูกตีกลับ/ดึงกลับไปแก้ (หรือยกเลิกแล้ว) — อนุมัติ/ไม่อนุมัติไม่ได้จนกว่าผู้เบิกจะส่งใหม่"""
+    fin_status = db.query(FinAdvance.fin_status).filter(FinAdvance.submission_id == submission.id).scalar()
+    return fin_status in IN_APPROVAL_FIN_STATUSES
+
+
+def _may_approve_any_step(ctx, approver, requester, info) -> bool:
+    for spec in info["steps"]:
+        if rules.may_approve(ctx.people.values(), approver, requester, spec["required_level"], ctx.mappings, (),
+                             spec.get("approver"), spec.get("stand_in_level")):
+            return True
+    return False
+
+
+def team_submission_ids(db, employee_id) -> set:
+    """ใบเบิกที่ผู้อนุมัติคนนี้ดูได้ทุกสถานะ (ผู้ใช้สั่ง 01/12/2026 'คนที่ตัวเองมีสิทธิ์อนุมัติ'): มีสิทธิ์อนุมัติขั้นใดขั้นหนึ่ง
+    ในสายของใบนั้น (ตามยอดของใบ) หรือเคยลงชื่ออนุมัติ/ไม่อนุมัติใบนั้น · ไม่รวมใบของตัวเอง · superadmin เห็นทุกใบ"""
+    ctx = load_context(db)
+    subs = (db.query(FormSubmission.id, FormSubmission.created_by)
+            .join(FormMaster, FormMaster.id == FormSubmission.form_master_id)
+            .filter(FormMaster.form_type == advance_repo.ADVANCE_FORM_TYPE,
+                    FormSubmission.created_by != employee_id)
+            .all())
+    if not subs:
+        return set()
+    if rules.is_superadmin(employee_id):
+        return {sid for sid, _ in subs}
+    ctx = ensure_people(db, ctx, employee_id, *{c for _, c in subs})
+    approver = ctx.people.get(employee_id)
+    visible = set()
+    me = db.query(User.id).filter(User.employee_id == employee_id).scalar()
+    if me is not None:
+        visible |= {sid for (sid,) in db.query(FormApprovalLog.submission_id)
+                    .filter(FormApprovalLog.action_by == me, FormApprovalLog.level_no >= 1)
+                    .filter(FormApprovalLog.submission_id.in_([sid for sid, _ in subs])).distinct().all()}
+    if approver is None or approver.get("level") is None:
+        return visible
+    pending = [sid for sid, _ in subs if sid not in visible]
+    amounts = {sid: v.get("amount") for sid, v in advance_repo.request_values_by_submission(db, pending).items()}
+    memo = {}
+    for sid, created_by in subs:
+        if sid in visible:
+            continue
+        requester = ctx.people.get(created_by)
+        if requester is None:
+            continue
+        key = (created_by, str(amounts.get(sid)))
+        if key not in memo:
+            try:
+                info = describe(db, created_by, amounts.get(sid), ctx)
+                memo[key] = _may_approve_any_step(ctx, approver, requester, info)
+            except AdvanceRuleError:
+                memo[key] = False
+        if memo[key]:
+            visible.add(sid)
+    return visible
+
+
+def approved_in_current_round(db, submission, user_id) -> bool:
+    """ผู้อนุมัติคนนี้ลงชื่ออนุมัติขั้นใดขั้นหนึ่งในรอบปัจจุบันของใบนี้ (หลังส่งใหม่ครั้งล่าสุด)"""
+    return any(log.get("action") == rules.ACTION_APPROVED and (log.get("level_no") or 0) >= 1
+               and log.get("action_by") == user_id
+               for log in current_round_logs(db, submission.id))
 
 
 def pending_for(db, employee_id):

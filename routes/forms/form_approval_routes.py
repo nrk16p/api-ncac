@@ -8,6 +8,7 @@ from services.finance import advance_logic as fin_logic
 from services.finance import approval_repo
 
 REJECT_REMARK_REQUIRED = "กรุณาระบุเหตุผลที่ไม่อนุมัติ"
+RETURNED_TO_REQUESTER = "คำขอนี้ถูกตีกลับให้ผู้เบิกแก้ไขอยู่ รอผู้เบิกส่งใหม่ก่อน"
 from services.finance import finance_mail as fin_mail
 
 from models.master_model import (
@@ -619,6 +620,8 @@ def approve_submission(
         db.refresh(submission, with_for_update=True)
         if submission.status_approve != "In Progress":
             raise HTTPException(400, "คำขอนี้ไม่ได้อยู่ในสถานะที่อนุมัติได้ กรุณารีเฟรชหน้าจอ")
+        if approval_repo.is_with_requester(db, submission):
+            raise HTTPException(400, RETURNED_TO_REQUESTER)
         decision = approval_repo.approval_decision(db, submission, employee_id)
         if not decision["allowed"]:
             raise HTTPException(403, "คุณไม่มีอำนาจอนุมัติคำขอนี้")
@@ -750,6 +753,8 @@ def reject_submission(
         db.refresh(submission, with_for_update=True)
         if submission.status_approve != "In Progress":
             raise HTTPException(400, "คำขอนี้ไม่ได้อยู่ในสถานะที่อนุมัติได้ กรุณารีเฟรชหน้าจอ")
+        if approval_repo.is_with_requester(db, submission):
+            raise HTTPException(400, RETURNED_TO_REQUESTER)
         decision = approval_repo.approval_decision(db, submission, employee_id)
         if not decision["allowed"]:
             raise HTTPException(403, "คุณไม่มีอำนาจไม่อนุมัติคำขอนี้")

@@ -33,6 +33,7 @@ def wired(monkeypatch):
         raise _PassedTheGuard()
 
     monkeypatch.setattr(fa.approval_repo, "approval_decision", stop)
+    monkeypatch.setattr(fa.approval_repo, "is_with_requester", lambda db, s: False)
     return sub
 
 

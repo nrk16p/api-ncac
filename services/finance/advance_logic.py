@@ -53,6 +53,8 @@ FIN_SENT_BACK = "SENT_BACK"
 FIN_CLOSED = "CLOSED"
 FIN_CLOSED_PENDING_PROOF = "CLOSED_PENDING_PROOF"  # เบิกเพิ่ม: ปิดแล้ว รอการเงินแนบหลักฐานโอนเพิ่ม
 FIN_CANCELLED = "CANCELLED"  # ตีกลับแบบยกเลิก (terminal, like CLOSED)
+# fin codes that also show on an In Progress request: ตีกลับ/ถอนคืนก่อนอนุมัติครบ แล้วบัญชีอาจยกเลิกต่อ
+IN_APPROVAL_FIN_STATUSES = (FIN_RETURNED, FIN_CANCELLED)
 
 _FIN_TO_STATUS = {
     FIN_VOUCHERED: AWAITING_PAYMENT,
@@ -88,9 +90,13 @@ class NotAllowed(AdvanceRuleError):
 
 def derive_status(status_approve, fin_status, clear_due_date, today):
     """v3 §6 precedence: the approval state wins over the fin row (a RESUBMITTED request is back in approval);
-    only an Approved request maps its fin_status (none → รอตั้งเบิกทำจ่าย)."""
+    only an Approved request maps its fin_status (none → รอตั้งเบิกทำจ่าย). Exception: an In Progress request whose
+    fin row is RETURNED / CANCELLED (sent back or withdrawn before the approval finished) shows that state."""
     if status_approve == "Approved":
         status = _FIN_TO_STATUS[fin_status] if fin_status else AWAITING_VOUCHER
+    elif status_approve != "Rejected" and fin_status in IN_APPROVAL_FIN_STATUSES:
+        # ตีกลับ/ถอนคืนระหว่างรออนุมัติ (ผู้ใช้สั่ง 01/12/2026): ใบยัง In Progress แต่ค้างอยู่ที่ผู้เบิก หรือบัญชียกเลิกไปแล้ว
+        status = _FIN_TO_STATUS[fin_status]
     elif status_approve == "Rejected":
         status = REJECTED
     else:  # 'In Progress' (the prod CHECK allows only these three values)
@@ -113,17 +119,19 @@ PAGE_SIZE_MAX = 200
 def status_condition_spec(status):
     """Server-side paging (v3 §9): the (status_approve, fin_status) combinations that derive to `status`, as a plain
     spec the SQL layer translates. {"approve": [..], "fin": [..] | None (any), "fin_null": bool}. None = unknown
-    status. Mirrors derive_status: In Progress wins, then Rejected, then (Approved only) the fin_status map, where a
+    status. "fin_not" (optional) = fin codes to leave out even though "fin" is None. Mirrors derive_status: In Progress
+    wins (except a RETURNED / CANCELLED fin row), then Rejected, then (Approved only) the fin_status map, where a
     missing fin row is AWAITING_VOUCHER."""
     if status == PENDING_APPROVAL:
-        return {"approve": ["In Progress"], "fin": None, "fin_null": True}
+        return {"approve": ["In Progress"], "fin": None, "fin_null": True, "fin_not": list(IN_APPROVAL_FIN_STATUSES)}
     if status == REJECTED:
         return {"approve": ["Rejected"], "fin": None, "fin_null": True}
     fin = [code for code, mapped in _FIN_TO_STATUS.items() if mapped == status]
     fin_null = status == AWAITING_VOUCHER
     if not fin and not fin_null:
         return None
-    return {"approve": ["Approved"], "fin": fin, "fin_null": fin_null}
+    approve = ["Approved", "In Progress"] if set(fin) & set(IN_APPROVAL_FIN_STATUSES) else ["Approved"]
+    return {"approve": approve, "fin": fin, "fin_null": fin_null}
 
 
 def parse_status_list(raw):
@@ -245,6 +253,25 @@ RETURN_REMARK_REQUIRED = "กรุณาระบุเหตุผลที่
 def check_return(status, *, remark):
     """v3 §6: Finance returns the request to the requester from รอตั้งเบิกทำจ่าย or รอจ่าย; a reason is required."""
     _require_status(status, (AWAITING_VOUCHER, AWAITING_PAYMENT), RETURN_ACTION)
+    _require(bool(remark and remark.strip()), RETURN_REMARK_REQUIRED)
+
+
+WITHDRAW_ACTION = "ดึงกลับมาแก้ไข"
+APPROVER_RETURN_ACTION = "ตีกลับให้ผู้เบิกแก้ไข"
+# ถอยกลับมาแก้ได้จนกว่าบัญชีจะตั้งเบิก (ผู้ใช้สั่ง 01/12/2026)
+BEFORE_VOUCHER_STATUSES = (PENDING_APPROVAL, AWAITING_VOUCHER)
+
+
+def check_withdraw(status, *, is_owner):
+    """ผู้เบิกดึงใบกลับมาแก้เอง: เฉพาะเจ้าของ ตอนรออนุมัติหรืออนุมัติแล้วแต่บัญชียังไม่ตั้งเบิก ไม่ต้องใส่เหตุผล"""
+    if not is_owner:
+        raise NotAllowed("เฉพาะผู้ขอเบิกเท่านั้นที่ดึงคำขอกลับมาแก้ได้")
+    _require_status(status, BEFORE_VOUCHER_STATUSES, WITHDRAW_ACTION)
+
+
+def check_approver_return(status, *, remark):
+    """ผู้อนุมัติตีกลับให้ผู้เบิกแก้: ตอนรออนุมัติหรืออนุมัติแล้วแต่บัญชียังไม่ตั้งเบิก ต้องมีเหตุผล (ใครตีกลับได้ route ตรวจ)"""
+    _require_status(status, BEFORE_VOUCHER_STATUSES, APPROVER_RETURN_ACTION)
     _require(bool(remark and remark.strip()), RETURN_REMARK_REQUIRED)
 
 

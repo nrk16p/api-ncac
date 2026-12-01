@@ -98,6 +98,18 @@ class CancelIn(_Body):
     remark: Optional[str] = Field(default=None, max_length=1000)
 
 
+class WithdrawIn(_Body):
+    """ผู้เบิกดึงใบกลับมาแก้เอง (01/12/2026): เหตุผลไม่บังคับ"""
+    action_by: str
+    remark: Optional[str] = Field(default=None, max_length=1000)
+
+
+class ApproverReturnIn(_Body):
+    """ผู้อนุมัติตีกลับให้ผู้เบิกแก้ (01/12/2026): remark optional here so a blank one reaches the Thai 400."""
+    action_by: str
+    remark: Optional[str] = Field(default=None, max_length=1000)
+
+
 class ResubmitIn(_Body):
     action_by: str
 
