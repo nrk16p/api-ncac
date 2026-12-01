@@ -173,6 +173,16 @@ class TestExpenseCode:
     def test_trailer_and_side_curtain(self):
         assert self.f("3B02", [{"fleet": "Trailer"}]) == "3300"
         assert self.f("3B02", [{"driver_role": "พจส.", "fleet": "Side curtain"}]) == "3300"
+        assert self.f("3B02", [{"driver_role": "พจส.", "fleet": "อาหารสัตว์"}]) == "3300"
+        assert self.f("2B02", [{"driver_role": "พจส.", "fleet": "อาหารสัตว์"}]) == "2100"
+
+    def test_atms_groups_map_to_fleet(self):
+        # UAT 1/12/2026: T-0027 อยู่กลุ่ม BTG ใน ATMS ต้องขึ้น อาหารสัตว์ ไม่ใช่ Side curtain
+        from services.finance.petty_master import fleet_name
+        assert fleet_name("BTG") == fleet_name("TFG") == "อาหารสัตว์"
+        assert fleet_name("ตู้ผ้าใบ") == "Side curtain"
+        assert fleet_name("SCCC") == "Trailer" and fleet_name("โม่ใหญ่") == "Mixer L"
+        assert fleet_name("DHL") == "DHL" and fleet_name(None) == ""
         assert self.f("2B02", [{"fleet": "Trailer"}]) == "2100"
 
     def test_unknown(self):
