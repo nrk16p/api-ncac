@@ -60,7 +60,7 @@ TIRE_POSITIONS = frozenset([f"F{i}" for i in range(1, 5)] + [f"RA{i}" for i in r
 class ClaimItemIn(BaseModel):
     event_date: date
     truck_code: Optional[str] = Field(default=None, max_length=20)
-    truck_plate: Optional[str] = Field(default=None, max_length=20)
+    truck_plate: Optional[str] = Field(default=None, max_length=40)  # หัว-หางรวมกันเกิน 20 (1/12/2026)
     truck_type: Optional[str] = Field(default=None, max_length=30)
     ref_no: Optional[str] = Field(default=None, max_length=50)
     qty: Decimal = Field(default=Decimal("1"), gt=0)

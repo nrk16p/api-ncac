@@ -149,7 +149,7 @@ class FinPettyClaimItem(Base):
     line_no = Column(Integer, nullable=False)
     event_date = Column(Date, nullable=False)
     truck_code = Column(String(20))
-    truck_plate = Column(String(20))
+    truck_plate = Column(String(40))  # หัว-หาง เช่น "สบ.70-6789-สบ.70-5529" ยาว 21 (UAT 1/12/2026)
     truck_type = Column(String(30))
     ref_no = Column(String(50))
     qty = Column(Numeric(10, 2), nullable=False, default=1, server_default="1")

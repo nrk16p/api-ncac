@@ -73,6 +73,13 @@ class TestStoredPerRow:
         with pytest.raises(ValidationError):
             ClaimItemIn(event_date=date(2026, 10, 20), rate=1, tire_position="RA1,ZZ9")
 
+    def test_head_and_trailer_plate_fits(self):
+        # UAT 1/12/2026: ทะเบียนหัว-หาง 21 ตัว ใบยางเปิดไม่ได้ (เดิมรับ 20)
+        plate = "สบ.70-6789-สบ.70-5529"
+        assert ClaimItemIn(event_date=date(2026, 12, 1), rate=1, truck_plate=plate).truck_plate == plate
+        with pytest.raises(ValidationError):
+            ClaimItemIn(event_date=date(2026, 12, 1), rate=1, truck_plate="ก" * 41)
+
     def test_blank_role_and_position_are_none(self):
         row = ClaimItemIn(event_date=date(2026, 10, 20), rate=1, driver_role="", tire_position="")
         assert row.driver_role is None and row.tire_position is None
