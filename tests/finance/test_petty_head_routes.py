@@ -314,3 +314,26 @@ class TestTeamView:
         assert R.get_claim(claim.form_id, employee_id="600090", db=db_session)["can_team_view"] is True
         assert R.get_claim(claim.form_id, employee_id="700000", db=db_session)["can_team_view"] is False
         assert "can_team_view" not in R.get_claim(claim.form_id, db=db_session)
+
+
+class TestDepartmentView:
+    """คนแผนกเดียวกันดูใบของกันและกันได้ ดูอย่างเดียว (ผู้ใช้สั่ง 2/12/2026)"""
+
+    def test_a_peer_in_the_same_department_sees_the_claim(self, db_session, claim, monkeypatch):
+        _line(monkeypatch)
+        out = R.list_claims(dept_of="700000", limit=50, offset=0, db=db_session)
+        assert [c["form_id"] for c in out["items"]] == [claim.form_id] and out["total"] == 1
+
+    def test_other_departments_and_the_owner_see_nothing(self, db_session, claim, monkeypatch):
+        _line(monkeypatch)
+        for eid in ("12345", "55555", "999999"):  # คนละแผนก · เจ้าตัว (อยู่แถบของฉัน) · ไม่มีในระบบ
+            assert R.list_claims(dept_of=eid, limit=50, offset=0, db=db_session)["items"] == []
+
+    def test_status_filter_still_applies(self, db_session, claim, monkeypatch):
+        _line(monkeypatch)
+        assert R.list_claims(dept_of="700000", status="CLOSED", limit=50, offset=0, db=db_session)["items"] == []
+
+    def test_detail_flag_lets_the_bff_open_the_claim_for_a_peer(self, db_session, claim, monkeypatch):
+        _line(monkeypatch)
+        assert R.get_claim(claim.form_id, employee_id="700000", db=db_session)["can_dept_view"] is True
+        assert R.get_claim(claim.form_id, employee_id="12345", db=db_session)["can_dept_view"] is False

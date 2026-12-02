@@ -179,7 +179,8 @@ def replace_items(db: Session, claim_id: int, items: list[dict]) -> Decimal:
 
 def list_claims(db: Session, *, fund_ids: Optional[list[int]], created_by: Optional[str],
                 status: Optional[str], month: Optional[str], limit: int, offset: int,
-                head_approved_by: Optional[str] = None, exclude_created_by: Optional[str] = None):
+                head_approved_by: Optional[str] = None, exclude_created_by: Optional[str] = None,
+                created_by_in: Optional[list[str]] = None):
     """status คั่นด้วย , ได้ · head_approved_by = ใบที่หัวหน้าคนนั้นอนุมัติไปแล้ว (แถบอนุมัติแล้วของหัวหน้า)"""
     q = db.query(FinPettyClaim)
     if head_approved_by:
@@ -190,6 +191,8 @@ def list_claims(db: Session, *, fund_ids: Optional[list[int]], created_by: Optio
         q = q.filter(FinPettyClaim.fund_id.in_(fund_ids or [-1]))
     if created_by:
         q = q.filter(FinPettyClaim.created_by == created_by)
+    if created_by_in is not None:
+        q = q.filter(FinPettyClaim.created_by.in_(created_by_in or ["-"]))
     if status:
         q = q.filter(FinPettyClaim.status.in_([x for x in status.split(",") if x]))
     if month:

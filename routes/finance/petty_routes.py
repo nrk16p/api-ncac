@@ -271,12 +271,13 @@ HEAD_QUEUE_CAP = 2000
 def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
                 status: Optional[str] = None, month: Optional[str] = None,
                 head_approver: Optional[str] = None, head_approved_by: Optional[str] = None,
-                team_head: Optional[str] = None,
+                team_head: Optional[str] = None, dept_of: Optional[str] = None,
                 limit: int = Query(default=50, le=200), offset: int = 0,
                 db: Session = Depends(get_db)):
     """employee_id = ใบที่คนนั้นเปิด · holder = ทุกใบของกองทุนที่คนนั้นถือ · ไม่ส่งทั้งคู่ = ทุกใบ (บัญชี/การเงิน)
     head_approver = ใบรอหัวหน้าที่คนนั้นอนุมัติได้ (คิวหัวหน้า มี is_primary) · head_approved_by = ใบที่คนนั้นอนุมัติไปแล้ว
-    team_head = ใบของลูกทีมคนนั้นทุกสถานะ ดูอย่างเดียว (ผู้ใช้สั่ง 26/11/2026) กรอง status/month ได้"""
+    team_head = ใบของลูกทีมคนนั้นทุกสถานะ ดูอย่างเดียว (ผู้ใช้สั่ง 26/11/2026) กรอง status/month ได้
+    dept_of = ใบของคนแผนกเดียวกับคนนั้น (ไม่รวมใบตัวเอง) ทุกสถานะ ดูอย่างเดียว (ผู้ใช้สั่ง 2/12/2026)"""
     def _names(rows):
         return repo.employee_names(db, [x for c in rows for x in (c.created_by, c.approved_by, c.head_approved_by)])
 
@@ -295,6 +296,16 @@ def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
         page = team[offset:offset + limit]
         names = _names(page)
         return {"total": len(team), "items": [_claim_dict(c, repo.claim_items(db, c.id), names) for c in page]}
+
+    if dept_of:
+        people, _ = repo.line_context(db, fresh=False)
+        peers = _dept_peers(people, dept_of)
+        if not peers:
+            return {"total": 0, "items": []}
+        rows, total = repo.list_claims(db, fund_ids=None, created_by=None, status=status, month=month,
+                                       limit=limit, offset=offset, created_by_in=peers)
+        names = _names(rows)
+        return {"total": total, "items": [_claim_dict(c, repo.claim_items(db, c.id), names) for c in rows]}
 
     if head_approver:
         pending, _ = repo.list_claims(db, fund_ids=None, created_by=None, status=L.PENDING_HEAD, month=month,
@@ -368,7 +379,22 @@ def get_claim(form_id: str, employee_id: Optional[str] = None, db: Session = Dep
     if employee_id:
         body["can_head_approve"] = claim.status == L.PENDING_HEAD and _may_head_approve(db, claim, employee_id)
         body["can_team_view"] = _is_team_viewer(db, claim, employee_id)
+        body["can_dept_view"] = _is_dept_viewer(db, claim, employee_id)
     return body
+
+
+def _dept_peers(people: dict, employee_id: str) -> list[str]:
+    """คนแผนกเดียวกัน (ไม่รวมตัวเอง) · ไม่มีแผนก = ว่าง ไม่เห็นใบใคร"""
+    dept = (people.get(str(employee_id)) or {}).get("department_id")
+    if dept is None:
+        return []
+    return [eid for eid, p in people.items() if p.get("department_id") == dept and eid != str(employee_id)]
+
+
+def _is_dept_viewer(db: Session, claim, employee_id: str) -> bool:
+    """คนแผนกเดียวกับผู้ขอเบิก ดูใบได้ทุกสถานะ ดูอย่างเดียว (BFF ใช้ตัดสินสิทธิ์ดูใบและไฟล์)"""
+    people, _ = repo.line_context(db, fresh=False)
+    return claim.created_by in _dept_peers(people, employee_id)
 
 
 def _is_team_viewer(db: Session, claim, employee_id: str) -> bool:
