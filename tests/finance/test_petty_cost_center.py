@@ -81,6 +81,12 @@ class TestStoredAndReturned:
             R.create_claim(_payload(claim_payload, cost_center="2A04"), db=db_session)
         assert exc.value.status_code == 422 and "วงเงิน" in str(exc.value.detail)
 
+    def test_confirmed_override_may_use_another_fund(self, db_session, weigh, claim_payload, seq_stub, frozen_bkk):
+        """ผู้เบิกกดยืนยันเลือกวงเงินอื่นเอง (Bew 2/12/2026) → ผ่านด่านล็อก และจดไว้ใน detail ให้บัญชีเห็น"""
+        out = R.create_claim(_payload(claim_payload, cost_center="2A04", fund_override=True), db=db_session)
+        assert out["cost_center"] == "2A04"
+        assert R.get_claim(out["form_id"], db=db_session)["detail"]["fund_override"] is True
+
     def test_a_department_without_its_own_fund_falls_back_to_accounting(self, db_session, weigh, claim_payload, seq_stub, frozen_bkk):
         """แผนก 3B04 ไม่มีวงเงิน → ต้องใช้วงเงินบัญชี A04 สาขา 03 ไม่ใช่วง B02"""
         from fastapi import HTTPException

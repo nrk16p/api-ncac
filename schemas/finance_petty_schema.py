@@ -108,6 +108,8 @@ class ClaimIn(BaseModel):
     cost_center: Optional[str] = Field(default=None, max_length=8)
     # รหัสใบสำคัญจ่าย — FE ตั้งให้จาก พจส./พจร.+ฟลีท (แก้ได้) · ไม่ส่งมา BE คำนวณเอง
     expense_code: Optional[str] = Field(default=None, max_length=8)
+    # ผู้เบิกกดยืนยันเลือกวงเงินอื่นเอง ไม่ใช้วงที่ระบบล็อก (Bew 2/12/2026) — เก็บไว้ใน detail.fund_override
+    fund_override: bool = False
     items: list[ClaimItemIn] = Field(min_length=1)
     created_by: str = Field(min_length=1, max_length=50)
 

@@ -154,6 +154,8 @@ def _reject_incomplete_rows(db: Session, expense_type: str, items: list[dict]) -
 def create_claim(payload: ClaimIn, db: Session = Depends(get_db), background: BackgroundTasks = None):
     body = payload.model_dump()
     items = body.pop("items")
+    if body.pop("fund_override"):
+        body["detail"] = {**(body.get("detail") or {}), "fund_override": True}
     _reject_incomplete_rows(db, payload.expense_type, items)
     _check_claim_rules(payload.expense_type, items)
     fund = repo.get_fund(db, payload.fund_id)
@@ -178,6 +180,9 @@ def _require_locked_fund(db: Session, payload: ClaimIn, fund) -> None:
     ใบที่ไม่ส่ง cost_center (ช่องทางเก่า) ไม่บังคับ เพราะไม่รู้แผนก"""
     # superadmin (670108) เลือกวงเงินเองได้บน prod ด้วย (ผู้ใช้สั่ง 16/11/2026 "ยกเว้นฉันที่เป็น superadmin")
     if fund is None or not payload.cost_center or _is_super(payload.created_by) or perms.is_superadmin(payload.created_by):
+        return
+    # ผู้เบิกกดยืนยันเลือกวงเงินอื่นเองบนหน้าเว็บ (Bew 2/12/2026) — ยังคุมแผนกตามประเภทที่ด่าน division_allowed ข้างบน
+    if payload.fund_override:
         return
     want = L.locked_fund(repo.list_funds(db, active_only=True), payload.cost_center, payload.expense_type)
     if want is None:
@@ -589,7 +594,7 @@ def update_claim(form_id: str, payload: ClaimIn, db: Session = Depends(get_db), 
     claim = _claim_or_404(db, form_id)
     if claim.created_by != payload.created_by:
         raise HTTPException(status_code=403, detail="แก้ได้เฉพาะใบที่ตัวเองเปิด")
-    body = payload.model_dump(exclude={"created_by", "fund_id", "expense_type"})
+    body = payload.model_dump(exclude={"created_by", "fund_id", "expense_type", "fund_override"})
     items = body.pop("items")
     if body.get("cost_center") is None:
         body.pop("cost_center", None)  # FE เก่าไม่ส่งมา — คงรหัสเดิมไว้ ไม่ล้างทิ้ง
