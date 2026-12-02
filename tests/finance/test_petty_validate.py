@@ -352,3 +352,29 @@ class TestFindPriorItemsKeys:
                                       days=7, exclude_claim_id=None)
         assert [p["form_id"] for p in prior] == [first.form_id]
         assert prior[0]["driver_name"] == "สมชาย ใจดี"
+
+
+class TestCashPaymentSkipsTheTransferSlip:
+    """วิธีจ่าย = เงินสด ไม่มีการโอน — สลิปโอนของเจ้าของเงินสดไม่บังคับ (ผู้ใช้สั่ง 2/12/2026)"""
+    SPEC = {**WEIGH_SPEC, "rules": [*WEIGH_SPEC["rules"],
+                                    {"when": "always", "require_attachment": "transfer", "at": "BEFORE_APPROVE"}]}
+
+    def _missing(self, method):
+        claim = {**CLAIM, "detail": {"payment_method": method}}
+        out = V.validate_claim(claim, [ITEM], self.SPEC, V.STAGE_APPROVE, {"weigh_slip": 1})
+        return [m["key"] for m in out["missing"]]
+
+    def test_cash_claim_passes_without_a_slip(self):
+        assert self._missing("เงินสด") == []
+
+    def test_transfer_claim_still_needs_the_slip(self):
+        assert self._missing("โอนเงิน") == ["transfer"]
+
+    def test_claim_without_a_payment_method_still_needs_the_slip(self):
+        out = V.validate_claim(CLAIM, [ITEM], self.SPEC, V.STAGE_APPROVE, {"weigh_slip": 1})
+        assert [m["key"] for m in out["missing"]] == ["transfer"]
+
+    def test_cash_does_not_skip_the_clerk_documents(self):
+        claim = {**CLAIM, "detail": {"payment_method": "เงินสด"}}
+        out = V.validate_claim(claim, [ITEM], self.SPEC, V.STAGE_APPROVE, {})
+        assert [m["key"] for m in out["missing"]] == ["weigh_slip"]

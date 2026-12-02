@@ -533,6 +533,32 @@ def _notify_heads(db: Session, claim, background) -> None:
         mail.notify_head_pending(*args)
 
 
+@router.get("/claims/{form_id}/approvers")
+def claim_approvers(form_id: str, db: Session = Depends(get_db)):
+    """ใบนี้รอใครกด — ผู้เปิดใบใช้ส่งลิงก์ขออนุมัติทาง LINE (แบบ Advance)
+    รอหัวหน้า = คนที่ระบบส่งอีเมลหา (head_notify) · รอเจ้าของเงินสด = เจ้าของกองทุน · ขั้นอื่น step = None"""
+    from services.finance import advance_repo
+    claim = _claim_or_404(db, form_id)
+    holder_id = _holder_of(db, claim)
+    step, required, ids = None, None, []
+    if claim.status == L.PENDING_HEAD:
+        step = "head"
+        people, mappings = repo.line_context(db, fresh=False)
+        tiers = repo.toa_tiers(db)
+        required = clear.toa_required_level(tiers, (people.get(claim.created_by) or {}).get("level"), claim.amount)
+        ids = [str(p["employee_id"]) for p in
+               clear.head_notify(people, mappings, claim.created_by, holder_id, tiers, claim.amount)]
+    elif claim.status == L.PENDING_APPROVAL:
+        step = "holder"
+        ids = [holder_id] if holder_id else []
+    details = advance_repo.people_by_employee_id(db, ids)
+    approvers = [{"employee_id": eid, **{k: (details.get(eid) or {}).get(k) for k in ("name", "position", "department")}}
+                 for eid in dict.fromkeys(ids)]
+    approvers.sort(key=lambda a: (a["name"] or "", a["employee_id"]))
+    return {"form_id": claim.form_id, "status": claim.status, "step": step,
+            "required_level": required, "approvers": approvers}
+
+
 @router.post("/claims/{form_id}/head-approve")
 def head_approve_claim(form_id: str, payload: HeadApproveIn, db: Session = Depends(get_db),
                        background: BackgroundTasks = None):

@@ -337,3 +337,31 @@ class TestDepartmentView:
         _line(monkeypatch)
         assert R.get_claim(claim.form_id, employee_id="700000", db=db_session)["can_dept_view"] is True
         assert R.get_claim(claim.form_id, employee_id="12345", db=db_session)["can_dept_view"] is False
+
+
+class TestApproversForTheLineLink:
+    """ผู้เปิดใบส่งลิงก์ขออนุมัติทาง LINE — บอกว่าใบรอใคร (ผู้ใช้สั่ง 2/12/2026)"""
+
+    @pytest.fixture
+    def names(self, monkeypatch):
+        from services.finance import advance_repo
+        monkeypatch.setattr(advance_repo, "people_by_employee_id", lambda db, ids: {
+            eid: {"employee_id": eid, "name": f"คน {eid}", "position": "ผจก.", "department": "แผนก"} for eid in ids})
+
+    def test_waiting_head_lists_the_heads_who_get_the_email(self, db_session, claim, monkeypatch, names):
+        _line(monkeypatch)
+        out = R.claim_approvers(claim.form_id, db_session)
+        assert out["step"] == "head"
+        assert [a["employee_id"] for a in out["approvers"]] == ["600050"]
+        assert out["approvers"][0]["name"] == "คน 600050"
+
+    def test_waiting_holder_lists_the_cash_owner(self, db_session, claim, monkeypatch, mails, names):
+        _line(monkeypatch)
+        R.head_approve_claim(claim.form_id, HeadApproveIn(employee_id="600050"), db_session)
+        out = R.claim_approvers(claim.form_id, db_session)
+        assert out["step"] == "holder" and [a["employee_id"] for a in out["approvers"]] == ["12345"]
+
+    def test_unknown_claim_is_404(self, db_session):
+        with pytest.raises(HTTPException) as exc:
+            R.claim_approvers("PC-NOPE", db_session)
+        assert exc.value.status_code == 404

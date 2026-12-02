@@ -15,6 +15,10 @@ from services.finance import petty_logic as L
 STAGE_APPROVE = "BEFORE_APPROVE"
 STAGE_SUBMIT_ACC = "BEFORE_SUBMIT_TO_ACCOUNTING"
 
+# สลิปโอนของเจ้าของเงินสด — ใบที่เลือก "วิธีจ่าย = เงินสด" ไม่มีการโอน จึงไม่บังคับ (ผู้ใช้สั่ง 2/12/2026)
+HOLDER_SLIP = "transfer"
+CASH_PAYMENT = "เงินสด"
+
 _FIELD_LABELS = {"dd_no": "เลขที่ใบรับสินค้า (DD)", "receipt_no": "เลขที่ใบเสร็จ"}
 
 # spec เรียกรถว่าช่องเดียว แต่ตารางเก็บเป็นเบอร์รถ + ทะเบียน และผู้ใช้สั่งว่าด่านซ้ำต้องใช้ทั้งคู่
@@ -32,6 +36,10 @@ def _field_value(claim: Mapping, key: str):
         return claim.get(key)
     detail = claim.get("detail") or {}
     return detail.get(key) if isinstance(detail, Mapping) else None
+
+
+def paid_in_cash(claim: Mapping) -> bool:
+    return str(_field_value(claim, "payment_method") or "").strip() == CASH_PAYMENT
 
 
 def _rule_applies(when: str, claim: Mapping) -> bool:
@@ -106,11 +114,12 @@ def validate_claim(claim: Mapping, items: list[Mapping], spec: Mapping, stage: s
     """คืน {"missing": [...], "warnings": [...]} — missing ไม่ว่าง = ห้ามผ่านด่านนี้"""
     missing: list[dict] = []
     labels = {a["key"]: a.get("label", a["key"]) for a in spec.get("attachments", []) or []}
+    skip = {HOLDER_SLIP} if paid_in_cash(claim) else set()
 
     if stage == STAGE_APPROVE:
         # ไฟล์แนบที่ spec บอกว่าบังคับ
         for att in spec.get("attachments", []) or []:
-            if att.get("required") and not attachments.get(att["key"]):
+            if att.get("required") and att["key"] not in skip and not attachments.get(att["key"]):
                 missing.append({"kind": "attachment", "key": att["key"],
                                 "label": att.get("label", att["key"])})
         # ช่องบังคับของรายการ
@@ -124,7 +133,7 @@ def validate_claim(claim: Mapping, items: list[Mapping], spec: Mapping, stage: s
         if field and not str(claim.get(field) or "").strip():
             missing.append({"kind": "field", "key": field, "label": _FIELD_LABELS.get(field, field)})
         att = rule.get("require_attachment")
-        if att and not attachments.get(att):
+        if att and att not in skip and not attachments.get(att):
             missing.append({"kind": "attachment", "key": att, "label": labels.get(att, att)})
 
     return {"missing": _dedupe(missing), "warnings": []}
