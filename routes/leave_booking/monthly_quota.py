@@ -11,6 +11,7 @@ from models.leave_booking.daily_quota import LeaveDailyQuota
 from models.master.plant import PlantMaster
 
 from .plant import remap_plant_code
+from .sbp import NO_PLANT, is_no_plant_fleet
 
 router = APIRouter(prefix="/monthly-quota")
 
@@ -134,18 +135,23 @@ def create_monthly_quota(payload: dict, db: Session = Depends(get_db)):
     # ================================
     # 🏭 Get Plants
     # ================================
-    plants = db.query(PlantMaster).filter(
-        PlantMaster.fleet == fleet
-    ).all()
+    if is_no_plant_fleet(fleet):
+        # สระบุรี+บางปะกง ไม่มีแพล้นท์ → แถวเดียวต่อวัน quota = โควต้ารวมของ fleet
+        plant_codes = [NO_PLANT]
+        plant_daily_quota = daily_quota
+    else:
+        plants = db.query(PlantMaster).filter(
+            PlantMaster.fleet == fleet
+        ).all()
 
-    if not plants:
-        raise HTTPException(
-            status_code=400,
-            detail="No plants found for this fleet"
-        )
+        if not plants:
+            raise HTTPException(
+                status_code=400,
+                detail="No plants found for this fleet"
+            )
 
-    # ยุบ plant ที่ remap ไปยังตัวเดียวกัน (เช่น SU60->SU59) ให้เหลือ 1 quota/วัน
-    plant_codes = sorted({remap_plant_code(p.plant_code) for p in plants})
+        # ยุบ plant ที่ remap ไปยังตัวเดียวกัน (เช่น SU60->SU59) ให้เหลือ 1 quota/วัน
+        plant_codes = sorted({remap_plant_code(p.plant_code) for p in plants})
 
     # ================================
     # 📅 Date range
@@ -377,9 +383,12 @@ def update_monthly_quota(payload: dict, db: Session = Depends(get_db)):
 
     updated_daily_quota_count = 0
 
+    # fleet ไม่มีแพล้นท์: แถว NO_PLANT ถือโควต้ารวมของ fleet แทน 1
+    plant_daily_quota = daily_quota if is_no_plant_fleet(fleet) else 1
+
     for row in daily_rows:
-        if row.quota != 1:
-            row.quota = 1
+        if row.quota != plant_daily_quota:
+            row.quota = plant_daily_quota
             updated_daily_quota_count += 1
 
     db.commit()
@@ -396,7 +405,7 @@ def update_monthly_quota(payload: dict, db: Session = Depends(get_db)):
             "fleet_daily_quota": daily_quota,
 
             # quota ต่อ plant ต่อวัน
-            "plant_daily_quota": 1,
+            "plant_daily_quota": plant_daily_quota,
 
             "monthly_quota_limit": monthly_quota_limit,
             "updated_daily_quota_count": updated_daily_quota_count

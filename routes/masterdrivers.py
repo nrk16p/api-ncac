@@ -6,6 +6,7 @@ from typing import List, Optional
 from database import get_db
 from models import MasterDriver
 from models.master.plant import PlantMaster
+from routes.leave_booking.sbp import sbp_fleet_of
 from sqlalchemy.dialects.postgresql import insert
 
 router = APIRouter(prefix="/masterdrivers", tags=["Master Drivers Data"])
@@ -181,7 +182,8 @@ def get_driver_by_id(driver_id: str, db: Session = Depends(get_db)):
         "client_name": driver.client_name,
         "plant_code": driver.plant_code,
         "plant_name": driver.plant_name,
-        "fleet": plant.fleet if plant else None,
+        # สระบุรี+บางปะกง ไม่มีใน plant_master → fleet จากชื่อลูกค้า
+        "fleet": plant.fleet if plant else sbp_fleet_of(driver.site_id, driver.client_name),
         "truck_number": driver.truck_number,
         "truck_type": driver.truck_type,
         "status": driver.status,

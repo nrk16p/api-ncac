@@ -11,6 +11,7 @@ from models.leave_booking.booking import DriverLeaveBooking
 from models.master_model import MasterDriver
 from models.master.plant import PlantMaster
 from .plant import remap_plant_code
+from .sbp import leave_plant
 
 router = APIRouter(prefix="/calendar")
 
@@ -34,6 +35,9 @@ def get_calendar(
     # =========================
     fleet = fleet.strip() if fleet else None
     plant = remap_plant_code(plant.strip()) if plant else None
+    if fleet:
+        # fleet ไม่มีแพล้นท์ (สระบุรี+บางปะกง) → แถวโควต้าเดียว NO_PLANT
+        plant = leave_plant(fleet, plant)
     driver_id = str(driver_id).strip() if driver_id else None
 
     # =========================

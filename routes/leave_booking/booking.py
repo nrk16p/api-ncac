@@ -13,6 +13,7 @@ from models.leave_booking.blackout import LeaveBlackout
 from models.master.plant import PlantMaster
 from models.master_model import MasterDriver
 from .plant import remap_plant_code
+from .sbp import leave_plant
 
 router = APIRouter(prefix="/booking")
 
@@ -175,7 +176,7 @@ def create_booking(payload: dict, db: Session = Depends(get_db)):
     # =========================
     fleet            = str(payload.get("fleet")             or "").strip()
     plant            = str(payload.get("plant")             or "").strip()
-    plant            = remap_plant_code(plant)
+    plant            = leave_plant(fleet, plant)
     driver_id        = str(payload.get("driver_id")         or "").strip()
     created_by_admin = str(payload.get("created_by_admin")  or "").strip()
     d = parse_date(payload.get("leave_date"))
@@ -348,7 +349,7 @@ def create_booking_admin(payload: dict, db: Session = Depends(get_db)):
     # =========================
     fleet = str(payload.get("fleet") or "").strip()
     plant = str(payload.get("plant") or "").strip()
-    plant = remap_plant_code(plant)
+    plant = leave_plant(fleet, plant)
     driver_id = str(payload.get("driver_id") or "").strip()
     leave_type = str(payload.get("leave_type") or "").strip().lower()
     d = parse_date(payload.get("leave_date"))
