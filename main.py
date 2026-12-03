@@ -215,7 +215,8 @@ app.include_router(form_master_router)
 # ------------------------------
 @app.on_event("startup")
 async def startup_event():
-    from routes.leave_booking.system_status import periodic_broadcast
+    from routes.leave_booking.system_status import load_schedule, periodic_broadcast
+    await load_schedule()
     asyncio.create_task(periodic_broadcast())
 
     # Schedule pipelines at 02:00 Bangkok time (Asia/Bangkok = UTC+7)

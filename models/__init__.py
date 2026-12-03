@@ -29,3 +29,6 @@ from .finance_model import FinAccount, FinAdvance, FinAdvanceLog
 from .access_review_model import (
     ArSystem, ArRole, ArRoleItem, ArUserRole, ArCycle, ArReview, ArReviewLine, ArReviewLineItem, ArReviewApprover,
 )
+
+# จองวันลา — ช่วงเปิดรับจอง (ต้องอยู่ใน metadata ก่อน main.py เรียก create_all)
+from .leave_booking.system_schedule import LeaveSystemSchedule
