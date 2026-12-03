@@ -132,6 +132,44 @@ def split_sku(v):
 
 
 # ── PR / PO list ────────────────────────────────────────────────────────────
+# สถานะแต่ละระดับผู้อนุมัติในหน้า list PR (ตรวจจริง 3/12/2026 กับหน้า view ของ LBPR26090276 / LBPR26110628):
+#   check-square + ชื่อ/วันที่ = ระดับนั้นอนุมัติ · x-square-fill + ชื่อ/วันที่ = ระดับนั้นไม่อนุมัติ (ตีกลับ)
+#   "รอการอนุมัติ" ไม่มีรูป = ยังรอ · ช่องว่าง = ใบนี้ไม่ต้องใช้ระดับนั้น
+# ก่อนหน้านี้เก็บแค่ข้อความ ใบที่ถูกตีกลับจึงดูเหมือนรออนุมัติ แล้วไปนับเป็น "PR รออนุมัติ" ในหน้าควบคุมงบ
+def level_status(td):
+    img = td.find("img")
+    src = img.get("src", "") if img else ""
+    text = td.get_text(" ", strip=True)
+    if "check-square" in src:
+        return "approved"
+    if "x-square" in src and text and "รอการอนุมัติ" not in text:
+        return "rejected"
+    if "รอการอนุมัติ" in text:
+        return "waiting"
+    return "none"
+
+
+def pr_status(is_approved, levels):
+    """approved / rejected (มีระดับไหนตีกลับ) / pending"""
+    if is_approved is True:
+        return "approved"
+    if "rejected" in levels:
+        return "rejected"
+    return "pending"
+
+
+def pr_from_date(ict):
+    """หน้าต่าง PR = วันที่ 1 ของ ATMS_PR_MONTHS เดือนก่อน (ค่าเริ่ม 3) — เท่ากับที่ budget-control ยก PR
+    ข้ามเดือน (PR อนุมัติ / PR รออนุมัติ ย้อน 3 เดือน) ใบเก่าสุดที่ถูกนับจึงยังถูกดึงซ้ำและ prune ทุกรอบ
+    เดิมใช้ 2 เดือนเท่ารอบเต็ม ใบเดือนที่ 3 ที่ถูกลบ/อนุมัติ/ตีกลับทีหลังเลยค้างค่าเก่าใน Mongo"""
+    back = int(os.getenv("ATMS_PR_MONTHS", "3"))
+    y, m = ict.year, ict.month - back
+    while m <= 0:
+        m += 12
+        y -= 1
+    return f"01/{m:02d}/{y}"
+
+
 def _scrape_list(session, base, params_base, key_field, db, coll, approval=False, seen=None):
     col = db[coll]
     ensure_index(col, key_field)
@@ -171,6 +209,10 @@ def _scrape_list(session, base, params_base, key_field, db, coll, approval=False
                 img = cells[ai].find("img") if ai < len(cells) else None
                 src = img.get("src", "") if img else ""
                 row["is approved"] = True if "check-square" in src else False if "x-square" in src else None
+                cols = [headers.index(h) if h in headers else None for h in (f"ผู้อนุมัติระดับที่ {n}" for n in (1, 2, 3, 4))]
+                levels = [level_status(cells[i]) if i is not None and i < len(cells) else "none" for i in cols]
+                row["level_status"] = levels
+                row["pr_status"] = pr_status(row["is approved"], levels)
             if row.get(key_field):
                 rows.append(row)
         if not rows:
@@ -887,10 +929,13 @@ def main():
     try:
         s = get_session()
         pr_seen = set()
-        counts["purchase_requests"] = scrape_pr(s, from_date, db, pr_seen); log("PR", counts["purchase_requests"])
+        # PR ย้อนลึกกว่า PO/DD (ดู pr_from_date) — ATMS_FROM_DATE ยังบังคับได้ถ้าตั้งไว้ (รอบเทส)
+        pr_from = os.getenv("ATMS_FROM_DATE") or pr_from_date(ict)
+        counts["pr_from"] = pr_from
+        counts["purchase_requests"] = scrape_pr(s, pr_from, db, pr_seen); log("PR", pr_from, counts["purchase_requests"])
         # ปิดได้ด้วย ATMS_PR_PRUNE=0
         if os.getenv("ATMS_PR_PRUNE", "1") != "0":
-            counts["pr_pruned"] = prune_missing_prs(db, from_date, pr_seen, started)
+            counts["pr_pruned"] = prune_missing_prs(db, pr_from, pr_seen, started)
         # รอบเต็มเท่านั้น (ไม่ใช่ light/override) ดึงหัวใบ PO ย้อนลึกแล้วลบใบที่ ATMS ไม่มี — ดูเหตุผลที่ prune_missing_pos
         full_run = os.getenv("ATMS_RUN_LABEL", "atms_procurement") == "atms_procurement" and not os.getenv("ATMS_FROM_DATE")
         po_from = po_deep_from(ict) if full_run and os.getenv("ATMS_PO_DEEP", "1") != "0" else from_date

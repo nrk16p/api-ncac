@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from pymongo import MongoClient
 
 from pipeline_atms_procurement import (
-    BASE, MONGO_URI, PO_KEY, _get, _scrape_items, get_session, log, po_deep_from, prune_missing_prs, scrape_po, scrape_pr,
+    BASE, MONGO_URI, PO_KEY, _get, _scrape_items, get_session, log, po_deep_from, pr_from_date, prune_missing_prs, scrape_po, scrape_pr,
 )
 
 PO_STATUS_KEY = "สถานะการรับสินค้า"
@@ -63,12 +63,9 @@ def main():
         log("MONGODB_URI not set"); sys.exit(1)
     started = datetime.utcnow()
     ict = started + timedelta(hours=7)
-    # หน้าต่างเดียวกับรอบเต็ม (วันที่ 1 ของ 2 เดือนก่อน) — prune จึงครอบคลุมใบเก่าที่ถูกลบด้วย (เคส KKPR26070020 ก.ค.)
-    y, mth = ict.year, ict.month - 2
-    while mth <= 0:
-        mth += 12
-        y -= 1
-    from_date = f"01/{mth:02d}/{y}"
+    # หน้าต่าง PR เดียวกับรอบเต็ม (pr_from_date: วันที่ 1 ของ 3 เดือนก่อน เท่ากับที่ budget-control ยก PR ข้ามเดือน)
+    # prune จึงครอบคลุมใบเก่าที่ถูกลบด้วย (เคส KKPR26070020 ก.ค.)
+    from_date = pr_from_date(ict)
     item_from = (ict - timedelta(days=int(os.getenv("ATMS_PR_QUICK_ITEM_DAYS", "3")))).strftime("%d/%m/%Y")
 
     client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=10_000)
