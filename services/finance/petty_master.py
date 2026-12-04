@@ -35,6 +35,21 @@ def _collection():
     return client["atms"]["truck_master_monthly"]
 
 
+# master รถปัจจุบันจาก ATMS (pipeline_vehiclemaster ดึงทั้งตารางมาแทนที่) — truck_master_monthly อัปโหลดครั้งเดียว
+# ค้างที่ 2026-05 รถใหม่/หางจึงหาไม่เจอ (สบ.73-3511 = T-0272, 4/12/2026) · ใช้เติมคันที่ไม่มีใน master รายเดือน
+VM_PROJECTION = {"_id": 0, "เลขรถ": 1, "ทะเบียน": 1, "โปรเจค": 1}
+
+
+def _vm_collection():
+    return _collection().database["vehiclemaster"]
+
+
+def _clean(value) -> str:
+    """vehiclemaster เก็บค่าว่างจาก Excel เป็นสตริง "nan" """
+    text = str(value or "").strip()
+    return "" if text.lower() == "nan" else text
+
+
 def _truck_type(customer) -> str:
     parts = str(customer or "").strip().split()
     return _TYPE_BY_SUFFIX.get(parts[-1], "") if parts else ""
@@ -111,6 +126,21 @@ def search_trucks(query: str, limit: int = 20) -> list[dict]:
             "truck_plate": str(row.get("plate") or "").strip(),
             "truck_type": _truck_type(row.get("customer"))}
            for code, row in newest.items()]
+    # รถที่ master รายเดือนไม่มี → เติมจาก vehiclemaster (คันที่ไม่มีเบอร์รถข้าม เพราะใบเบิกอ้างอิงด้วยเบอร์รถ)
+    try:
+        vm_rows = list(_vm_collection()
+                       .find({"$or": [{"เลขรถ": pattern}, {"ทะเบียน": pattern}]}, VM_PROJECTION)
+                       .limit(limit * 2)
+                       .max_time_ms(_MAX_TIME_MS))
+    except Exception as exc:
+        logger.warning("vehiclemaster lookup failed for %r: %s", q, exc)
+        vm_rows = []
+    for row in vm_rows:
+        code = _clean(row.get("เลขรถ"))
+        if code and code not in newest:
+            newest[code] = row
+            out.append({"truck_code": code, "truck_plate": _clean(row.get("ทะเบียน")),
+                        "truck_type": _truck_type(_clean(row.get("โปรเจค")))})
     # ตรงที่สุดขึ้นก่อน (เบอร์รถตรงเป๊ะ → ขึ้นต้น/ลงท้าย → อยู่ในทะเบียน) แล้วเรียงตามเบอร์รถ
     def _order(t: dict) -> tuple[int, str]:
         rank = match_rank(q, t["truck_code"], t["truck_plate"])

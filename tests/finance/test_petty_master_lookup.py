@@ -145,3 +145,45 @@ def test_driver_role_from_daily_status_25_11_2026():
     assert driver_role("พจร") == "พจร."
     assert driver_role("สนง") == ""
     assert driver_role(None) == ""
+
+
+class TestVehiclemasterFallback:
+    """4/12/2026: สบ.73-3511 (T-0272 หางใหม่) หาไม่เจอ — truck_master_monthly ค้างที่ 2026-05
+    ต้องเติมรถจาก atms.vehiclemaster (ฟิลด์ภาษาไทย, ค่าว่างเป็น "nan")"""
+
+    VM = {"เลขรถ": "T-0272", "ทะเบียน": "สบ.73-3511", "โปรเจค": "Trailer ตู้คอนเทนเนอร์"}
+
+    def _patch_vm(self, monkeypatch, rows):
+        coll = _FakeColl(rows)
+        monkeypatch.setattr(petty_master, "_vm_collection", lambda: coll)
+        return coll
+
+    def test_truck_missing_from_monthly_master_is_found(self, monkeypatch):
+        _patch(monkeypatch, [])
+        self._patch_vm(monkeypatch, [self.VM])
+        assert petty_master.search_trucks("733511") == [
+            {"truck_code": "T-0272", "truck_plate": "สบ.73-3511", "truck_type": ""}]
+
+    def test_monthly_master_row_wins_for_the_same_code(self, monkeypatch):
+        _patch(monkeypatch, [TH1093])
+        self._patch_vm(monkeypatch, [{"เลขรถ": "TH1093", "ทะเบียน": "อื่น", "โปรเจค": "x"}])
+        assert petty_master.search_trucks("1093") == [
+            {"truck_code": "TH1093", "truck_plate": "สบ.71-1325", "truck_type": "โม่เล็ก"}]
+
+    def test_rows_without_a_truck_code_are_skipped(self, monkeypatch):
+        _patch(monkeypatch, [])
+        self._patch_vm(monkeypatch, [{"เลขรถ": "nan", "ทะเบียน": "สบ.70-4515", "โปรเจค": "nan"}])
+        assert petty_master.search_trucks("704515") == []
+
+    def test_searches_thai_fields_with_same_pattern(self, monkeypatch):
+        _patch(monkeypatch, [])
+        vm = self._patch_vm(monkeypatch, [])
+        petty_master.search_trucks("3511")
+        pattern = {"$regex": petty_master.search_pattern("3511"), "$options": "i"}
+        assert vm.last_filter == {"$or": [{"เลขรถ": pattern}, {"ทะเบียน": pattern}]}
+
+    def test_vehiclemaster_failure_keeps_monthly_results(self, monkeypatch):
+        _patch(monkeypatch, [TH1093])
+        def boom(): raise RuntimeError("down")
+        monkeypatch.setattr(petty_master, "_vm_collection", boom)
+        assert [t["truck_code"] for t in petty_master.search_trucks("1093")] == ["TH1093"]
