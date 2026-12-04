@@ -51,7 +51,8 @@ class ExpenseTypeUpdate(BaseModel):
 
 
 # พนักงาน = คนในบริษัทที่ไม่ใช่คนขับ ใช้กับค่าทางด่วน/ค่าเดินทาง (ผู้ใช้สั่ง 27/11/2026) · options ใน spec กำหนดว่าประเภทไหนเลือกได้
-DRIVER_ROLES = ("พจส.", "พจร.", "พนักงาน")
+# ซีเนียร์ / พจส.สแปร์ = คนขับบริษัท ลงบัญชีแบบ พจส. (ผู้ใช้สั่ง 4/12/2026 "ประเภทคนขับ")
+DRIVER_ROLES = ("พจส.", "พจร.", "ซีเนียร์", "พจส.สแปร์", "พนักงาน")
 # รหัสตำแหน่งยางชุดเดียวกับผังล้อของ WMS (components/tire/fleet-page.tsx): หน้า F1–F4 · หลัง RA1–RA8 · หาง RB1–RB12 · อะไหล่ RB13
 TIRE_POSITIONS = frozenset([f"F{i}" for i in range(1, 5)] + [f"RA{i}" for i in range(1, 9)]
                            + [f"RB{i}" for i in range(1, 14)])
@@ -79,7 +80,7 @@ class ClaimItemIn(BaseModel):
         if not v:
             return None
         if v not in DRIVER_ROLES:
-            raise ValueError("เลือกได้แค่ พจส. พจร. หรือ พนักงาน")
+            raise ValueError("ประเภทคนขับเลือกได้แค่ พจส. พจร. ซีเนียร์ พจส.สแปร์ หรือ พนักงาน")
         return v
 
     @field_validator("tire_position")

@@ -66,6 +66,9 @@ class TestStoredPerRow:
             ClaimItemIn(event_date=date(2026, 10, 20), rate=1, driver_role="คนขับ")
         # 27/11/2026 ค่าทางด่วน/ค่าเดินทางเลือก พนักงาน ได้
         assert ClaimItemIn(event_date=date(2026, 10, 20), rate=1, driver_role="พนักงาน").driver_role == "พนักงาน"
+        # 4/12/2026 ประเภทคนขับเพิ่ม ซีเนียร์ / พจส.สแปร์
+        for role in ("ซีเนียร์", "พจส.สแปร์"):
+            assert ClaimItemIn(event_date=date(2026, 10, 20), rate=1, driver_role=role).driver_role == role
 
     def test_schema_takes_only_wms_tire_positions(self):
         row = ClaimItemIn(event_date=date(2026, 10, 20), rate=1, tire_position=" ra1, RA2 ,f3 ")
@@ -333,3 +336,10 @@ def test_an_employee_row_does_not_pick_an_expense_code():
     assert expense_code_for("2A03", [{"driver_role": "พนักงาน"}]) is None
     assert expense_code_for("3A03", [{"driver_role": "พนักงาน"}]) is None
     assert expense_code_for("3B02", [{"driver_role": "พนักงาน"}, {"driver_role": "พจร."}]) == "3500"
+
+
+def test_senior_and_spare_count_as_pjs_for_expense_code_4_12_2026():
+    from services.finance.petty_cost_centers import expense_code_for
+    assert expense_code_for("3A03", [{"driver_role": "ซีเนียร์"}]) == "3200"
+    assert expense_code_for("3A03", [{"driver_role": "พจส.สแปร์", "fleet": "Trailer"}]) == "3300"
+    assert expense_code_for("2A03", [{"driver_role": "ซีเนียร์"}, {"driver_role": "พจร."}]) == "2500"

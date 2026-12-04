@@ -236,10 +236,12 @@ def assert_claim_cap(total) -> None:
 
 
 def assert_single_driver_role(expense_type: str, items: list) -> None:
-    """ค่าชั่ง 1 ใบ = พจส. หรือ พจร. อย่างเดียว (ผู้ใช้สั่ง 7/11/2026) เพราะลงบัญชีคนละรหัส"""
+    """ค่าชั่ง 1 ใบ = พจส. หรือ พจร. อย่างเดียว (ผู้ใช้สั่ง 7/11/2026) เพราะลงบัญชีคนละรหัส
+    ซีเนียร์ / พจส.สแปร์ นับเป็นกลุ่ม พจส. ปนกับ พจส. ได้ (4/12/2026)"""
     if expense_type != "WEIGH":
         return
-    roles = {(row.get("driver_role") or "").strip() for row in items if (row.get("driver_role") or "").strip()}
+    from services.finance.petty_cost_centers import role_class
+    roles = {role_class(row.get("driver_role")) or (row.get("driver_role") or "").strip() for row in items} - {""}
     if len(roles) > 1:
         raise PettyRuleError("ใบค่าชั่งหนึ่งใบใส่ได้แค่ พจส. หรือ พจร. อย่างเดียว แยกเปิดคนละใบ", 422)
 

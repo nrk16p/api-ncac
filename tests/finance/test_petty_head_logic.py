@@ -129,6 +129,12 @@ class TestWeighSingleDriverRole:
         assert L.assert_single_driver_role("WEIGH", [{"driver_role": "พจส."}, {"driver_role": ""}, {}]) is None
         assert L.assert_single_driver_role("TOLL", [{"driver_role": "พจส."}, {"driver_role": "พจร."}]) is None
 
+    def test_senior_and_spare_mix_with_pjs_but_not_pjr(self):
+        rows = [{"driver_role": "พจส."}, {"driver_role": "ซีเนียร์"}, {"driver_role": "พจส.สแปร์"}]
+        assert L.assert_single_driver_role("WEIGH", rows) is None
+        with pytest.raises(L.PettyRuleError):
+            L.assert_single_driver_role("WEIGH", [{"driver_role": "ซีเนียร์"}, {"driver_role": "พจร."}])
+
 
 class TestLockedFund:
     class F:

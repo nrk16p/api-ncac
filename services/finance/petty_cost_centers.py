@@ -10,6 +10,16 @@ FE มีรายการเดียวกันที่ lib/finance/petty-c
 # สกท (1) ไม่มีรหัสชุดนี้ → None ใช้รหัสแผนกผู้เบิกแทน · FE มีกติกาเดียวกันที่ lib/finance/petty-expense-code.ts
 EXPENSE_CODES = ("2100", "2500", "3200", "3300", "3500")
 _MIXER = ("Mixer L", "Mixer S")
+# ซีเนียร์ / พจส.สแปร์ เป็นคนขับบริษัท ลงบัญชีแบบ พจส. (4/12/2026) · พนักงาน ไม่ใช่คนขับ → ''
+_PJS_ROLES = ("พจส.", "ซีเนียร์", "พจส.สแปร์")
+
+
+def role_class(role) -> str:
+    """ประเภทคนขับ → กลุ่มที่ลงบัญชี: พจส. / พจร. · อื่น ๆ (พนักงาน ว่าง) = ''"""
+    r = str(role or "").strip()
+    if r == "พจร.":
+        return "พจร."
+    return "พจส." if r in _PJS_ROLES else ""
 
 
 def expense_code_for(cost_center: str | None, items) -> str | None:
@@ -19,7 +29,7 @@ def expense_code_for(cost_center: str | None, items) -> str | None:
     if digit is None:
         return None
     # พนักงาน (ไม่ใช่คนขับ) ไม่บอกรหัส — นับเฉพาะ พจส./พจร. (27/11/2026) ไม่งั้นได้ 2100 ขนส่งทั้งที่ไม่ใช่งานรถ
-    roles = {(r.get("driver_role") or "").strip() for r in items} & {"พจส.", "พจร."}
+    roles = {role_class(r.get("driver_role")) for r in items} - {""}
     fleets = {(r.get("fleet") or "").strip() for r in items if (r.get("fleet") or "").strip()}
     if "พจร." in roles:
         return f"{digit}500"
