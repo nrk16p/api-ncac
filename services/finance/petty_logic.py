@@ -19,6 +19,8 @@ AWAITING_REVIEW = "AWAITING_REVIEW"
 SENT_BACK = "SENT_BACK"
 REVIEWED = "REVIEWED"
 CLOSED = "CLOSED"
+# ผู้เปิดใบยกเลิกเอง ได้เฉพาะใบที่ถูกตีกลับมาอยู่กับเขา (ผู้ใช้สั่ง 4/12/2026) — ยังไม่จ่ายเงิน จบใบ ไม่นับซ้ำ/ยอดเดือน
+CANCELLED = "CANCELLED"
 TRANSFERRED = "TRANSFERRED"  # flow เดิม (โอนแยกขั้น) — เลิกใช้ 29/10/2026 เก็บไว้ให้ป้ายของ log เก่าอ่านออก
 
 def bkk_today() -> date:
@@ -29,7 +31,10 @@ def bkk_today() -> date:
 # flow v2 (ผู้ใช้สั่ง 29/10/2026): เจ้าของเงินสดอนุมัติพร้อมจ่าย → ส่งเคลียร์เป็นรอบ → หัวหน้าอนุมัติเคลียร์
 # flow v3 (ผู้ใช้สั่ง 30/10/2026): เพิ่มหัวหน้าของผู้ขอเบิกอนุมัติก่อน เจ้าของเงินสดถึงโอนได้
 # → บัญชีตรวจ (ผ่าน → ตั้งเบิก/ทำจ่ายทั้งรอบ → ปิด · ไม่ผ่าน → ตีกลับเจ้าหน้าที่ แก้แล้วส่งตรงกลับบัญชี)
-STATUSES = (PENDING_HEAD, PENDING_APPROVAL, RETURNED, APPROVED, CLEAR_PENDING, AWAITING_REVIEW, SENT_BACK, REVIEWED, CLOSED)
+STATUSES = (PENDING_HEAD, PENDING_APPROVAL, RETURNED, APPROVED, CLEAR_PENDING, AWAITING_REVIEW, SENT_BACK, REVIEWED, CLOSED,
+            CANCELLED)
+# ใบที่ไม่นับเป็นค่าใช้จ่ายจริง (เช็กซ้ำ ยอดต่อเดือน ลำดับใบชั่ง)
+NOT_COUNTED = (RETURNED, CANCELLED)
 
 STATUS_LABELS = {
     PENDING_HEAD: "รอหัวหน้าอนุมัติ",
@@ -41,19 +46,21 @@ STATUS_LABELS = {
     SENT_BACK: "บัญชีตีกลับ รอแก้ไข",
     REVIEWED: "บัญชีตรวจผ่าน รอตั้งเบิก",
     CLOSED: "ปิดแล้ว",
+    CANCELLED: "ยกเลิกแล้ว",
     TRANSFERRED: "โอนแล้ว (ขั้นตอนเดิม)",
 }
 
 ALLOWED = {
     PENDING_HEAD: (PENDING_APPROVAL, RETURNED),
     PENDING_APPROVAL: (APPROVED, RETURNED),
-    RETURNED: (PENDING_HEAD, PENDING_APPROVAL),  # ส่งใหม่: TOA ให้เจ้าของเงินสดอนุมัติเองได้ → ข้ามหัวหน้า
+    RETURNED: (PENDING_HEAD, PENDING_APPROVAL, CANCELLED),  # ส่งใหม่: TOA ให้เจ้าของเงินสดอนุมัติเองได้ → ข้ามหัวหน้า · หรือผู้เปิดยกเลิก
     APPROVED: (CLEAR_PENDING,),
     CLEAR_PENDING: (AWAITING_REVIEW, APPROVED),  # หัวหน้าไม่อนุมัติ → กลับไปให้เจ้าของเงินสดจัดรอบใหม่
     AWAITING_REVIEW: (REVIEWED, SENT_BACK),
     SENT_BACK: (AWAITING_REVIEW,),
     REVIEWED: (CLOSED,),
     CLOSED: (),
+    CANCELLED: (),
 }
 
 # ---- รอบส่งเคลียร์ (fin_petty_batches) — ชุดใบของกองทุนเดียว พร้อมใบปะหน้า ----

@@ -149,6 +149,11 @@ class ReturnIn(BaseModel):
     reason: str = Field(min_length=1)
 
 
+class CancelIn(BaseModel):
+    employee_id: str = Field(min_length=1, max_length=50)
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class DdIn(BaseModel):
     employee_id: str = Field(min_length=1, max_length=50)
     dd_no: str = Field(min_length=1, max_length=50)

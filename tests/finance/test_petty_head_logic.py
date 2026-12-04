@@ -195,3 +195,12 @@ class TestExpenseCode:
         assert self.f("1B06", [{"driver_role": "พจส."}]) is None
         assert self.f("3B02", [{"ref_no": "x"}]) is None
         assert self.f(None, [{"driver_role": "พจส."}]) is None
+
+
+def test_only_a_returned_claim_moves_to_cancelled_and_it_is_final_4_12_2026():
+    L.assert_transition(L.RETURNED, L.CANCELLED)
+    for status in (L.PENDING_HEAD, L.PENDING_APPROVAL, L.APPROVED, L.SENT_BACK):
+        with pytest.raises(L.PettyRuleError):
+            L.assert_transition(status, L.CANCELLED)
+    with pytest.raises(L.PettyRuleError):
+        L.assert_transition(L.CANCELLED, L.PENDING_HEAD)

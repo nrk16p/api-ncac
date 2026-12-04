@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from models.finance_petty_model import FinPettyLog
 from routes.finance import petty_routes as R
-from schemas.finance_petty_schema import ApproveIn, ClaimIn, HeadApproveIn, ReturnIn
+from schemas.finance_petty_schema import ApproveIn, CancelIn, ClaimIn, HeadApproveIn, ReturnIn
 from services.finance import petty_logic as L
 from services.finance import petty_mail
 from services.finance import petty_repo as repo
@@ -226,6 +226,39 @@ class TestHeadReturn:
         assert out["status"] == "PENDING_HEAD" and out["head_approved_by"] is None
 
 
+class TestCreatorCancels:
+    """ผู้เปิดใบยกเลิกเองได้เฉพาะใบที่ถูกตีกลับมาอยู่กับเขา (ผู้ใช้สั่ง 4/12/2026)"""
+
+    def test_a_returned_claim_can_be_cancelled_by_its_creator(self, db_session, claim, monkeypatch, mails):
+        _line(monkeypatch)
+        R.return_claim(claim.form_id, ReturnIn(employee_id="600050", reason="ไม่ต้องเบิกแล้ว"), db_session)
+        out = R.cancel_claim(claim.form_id, CancelIn(employee_id="55555", reason="เปิดซ้ำ"), db_session)
+        assert out["status"] == "CANCELLED" and _actions(db_session, claim)[-1] == "CANCEL"
+
+    def test_a_claim_at_the_head_cannot_be_cancelled(self, db_session, claim, monkeypatch, mails):
+        _line(monkeypatch)
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(claim.form_id, CancelIn(employee_id="55555", reason="x"), db_session)
+        assert exc.value.status_code == 409 and "ตีกลับ" in exc.value.detail
+
+    def test_only_the_creator_can_cancel(self, db_session, claim, monkeypatch, mails):
+        _line(monkeypatch)
+        R.return_claim(claim.form_id, ReturnIn(employee_id="600050", reason="x"), db_session)
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(claim.form_id, CancelIn(employee_id="600050", reason="x"), db_session)
+        assert exc.value.status_code == 403
+
+    def test_a_cancelled_claim_cannot_be_resubmitted(self, db_session, claim, claim_payload, weigh_items,
+                                                    monkeypatch, mails):
+        _line(monkeypatch)
+        R.return_claim(claim.form_id, ReturnIn(employee_id="600050", reason="x"), db_session)
+        R.cancel_claim(claim.form_id, CancelIn(employee_id="55555", reason="x"), db_session)
+        body = ClaimIn(**{**claim_payload(), "expense_date": "2026-09-25", "items": weigh_items})
+        with pytest.raises(HTTPException) as exc:
+            R.update_claim(claim.form_id, body, db_session)
+        assert exc.value.status_code == 409
+
+
 class TestHeadQueue:
     def test_queue_lists_only_claims_this_head_may_approve(self, db_session, claim, monkeypatch, mails):
         _line(monkeypatch)
@@ -324,10 +357,16 @@ class TestDepartmentView:
         out = R.list_claims(dept_of="700000", limit=50, offset=0, db=db_session)
         assert [c["form_id"] for c in out["items"]] == [claim.form_id] and out["total"] == 1
 
-    def test_other_departments_and_the_owner_see_nothing(self, db_session, claim, monkeypatch):
+    def test_other_departments_see_nothing(self, db_session, claim, monkeypatch):
         _line(monkeypatch)
-        for eid in ("12345", "55555", "999999"):  # คนละแผนก · เจ้าตัว (อยู่แถบของฉัน) · ไม่มีในระบบ
+        for eid in ("12345", "999999"):  # คนละแผนก · ไม่มีในระบบ
             assert R.list_claims(dept_of=eid, limit=50, offset=0, db=db_session)["items"] == []
+
+    def test_the_owner_sees_their_own_claim_in_the_department_tab_too(self, db_session, claim, monkeypatch):
+        # ผู้ใช้สั่ง 4/12/2026: แท็บทั้งแผนกต้องเห็นรายการฉันด้วย
+        _line(monkeypatch)
+        out = R.list_claims(dept_of="55555", limit=50, offset=0, db=db_session)
+        assert [c["form_id"] for c in out["items"]] == [claim.form_id]
 
     def test_status_filter_still_applies(self, db_session, claim, monkeypatch):
         _line(monkeypatch)

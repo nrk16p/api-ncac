@@ -142,7 +142,7 @@ def payee_month_total(db: Session, payee_name: str, month: str, exclude_claim_id
     q = (db.query(func.coalesce(func.sum(FinPettyClaim.amount), 0), func.count(FinPettyClaim.id))
          .filter(func.lower(func.trim(FinPettyClaim.payee_name)) == name,
                  FinPettyClaim.expense_date >= start, FinPettyClaim.expense_date < end,
-                 FinPettyClaim.status != L.RETURNED))
+                 FinPettyClaim.status.notin_(L.NOT_COUNTED)))
     if exclude_claim_id:
         q = q.filter(FinPettyClaim.id != exclude_claim_id)
     total, count = q.one()
@@ -708,7 +708,7 @@ def find_prior_items(db: Session, *, expense_type: str, keys: list[dict], days: 
                      FinPettyClaim.driver_name)
             .join(FinPettyClaim, FinPettyClaim.id == FinPettyClaimItem.claim_id)
             .filter(FinPettyClaim.expense_type == expense_type,
-                    FinPettyClaim.status != L.RETURNED,
+                    FinPettyClaim.status.notin_(L.NOT_COUNTED),
                     FinPettyClaimItem.event_date >= low,
                     FinPettyClaimItem.event_date <= high)
             .filter(FinPettyClaim.id != exclude_claim_id if exclude_claim_id else True)
@@ -747,7 +747,7 @@ def month_sequence(db: Session, claim, items) -> dict[int, int]:
                      FinPettyClaimItem.claim_id)
             .join(FinPettyClaim, FinPettyClaim.id == FinPettyClaimItem.claim_id)
             .filter(FinPettyClaim.expense_type == claim.expense_type,
-                    FinPettyClaim.status != L.RETURNED,
+                    FinPettyClaim.status.notin_(L.NOT_COUNTED),
                     FinPettyClaimItem.event_date >= min(lows),
                     FinPettyClaimItem.event_date <= max(highs))
             .limit(5000).all())

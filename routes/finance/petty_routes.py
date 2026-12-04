@@ -282,7 +282,7 @@ def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
     """employee_id = ใบที่คนนั้นเปิด · holder = ทุกใบของกองทุนที่คนนั้นถือ · ไม่ส่งทั้งคู่ = ทุกใบ (บัญชี/การเงิน)
     head_approver = ใบรอหัวหน้าที่คนนั้นอนุมัติได้ (คิวหัวหน้า มี is_primary) · head_approved_by = ใบที่คนนั้นอนุมัติไปแล้ว
     team_head = ใบของลูกทีมคนนั้นทุกสถานะ ดูอย่างเดียว (ผู้ใช้สั่ง 26/11/2026) กรอง status/month ได้
-    dept_of = ใบของคนแผนกเดียวกับคนนั้น (ไม่รวมใบตัวเอง) ทุกสถานะ ดูอย่างเดียว (ผู้ใช้สั่ง 2/12/2026)"""
+    dept_of = ใบของคนแผนกเดียวกับคนนั้น รวมใบตัวเอง (4/12/2026) ทุกสถานะ ใบคนอื่นดูอย่างเดียว (ผู้ใช้สั่ง 2/12/2026)"""
     def _names(rows):
         return repo.employee_names(db, [x for c in rows for x in (c.created_by, c.approved_by, c.head_approved_by)])
 
@@ -304,9 +304,7 @@ def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
 
     if dept_of:
         people, _ = repo.line_context(db, fresh=False)
-        peers = _dept_peers(people, dept_of)
-        if not peers:
-            return {"total": 0, "items": []}
+        peers = _dept_peers(people, dept_of) + [str(dept_of)]  # ทั้งแผนกต้องเห็นใบของฉันด้วย (ผู้ใช้สั่ง 4/12/2026)
         rows, total = repo.list_claims(db, fund_ids=None, created_by=None, status=status, month=month,
                                        limit=limit, offset=offset, created_by_in=peers)
         names = _names(rows)
@@ -414,7 +412,7 @@ def _is_team_viewer(db: Session, claim, employee_id: str) -> bool:
 
 from datetime import datetime, timezone  # noqa: E402
 
-from schemas.finance_petty_schema import ApproveIn, DdIn, DebtDocIn, HeadApproveIn, ReturnIn, ReviewIn  # noqa: E402
+from schemas.finance_petty_schema import ApproveIn, CancelIn, DdIn, DebtDocIn, HeadApproveIn, ReturnIn, ReviewIn  # noqa: E402
 from services.finance import petty_clear as clear  # noqa: E402
 from services.finance import petty_mail as mail  # noqa: E402
 from services.finance import petty_validate as validate  # noqa: E402
@@ -688,6 +686,24 @@ def return_claim(form_id: str, payload: ReturnIn, db: Session = Depends(get_db),
         background.add_task(mail.notify_returned, out.form_id, payload.reason, clerk_email)
     else:
         mail.notify_returned(out.form_id, payload.reason, clerk_email)
+    return _out(db, out)
+
+
+@router.post("/claims/{form_id}/cancel")
+def cancel_claim(form_id: str, payload: CancelIn, db: Session = Depends(get_db)):
+    """ผู้เปิดใบยกเลิกเอง (ผู้ใช้สั่ง 4/12/2026) — เฉพาะใบที่ถูกตีกลับมาอยู่กับผู้เปิด ยังไม่จ่ายเงิน
+    ใบที่ถึงหัวหน้า/เจ้าของเงินสดแล้ว ต้องให้เขาตีกลับก่อน · ยกเลิกแล้วจบใบ แก้/ส่งใหม่ไม่ได้"""
+    claim = _claim_or_404(db, form_id)
+    if claim.created_by != payload.employee_id:
+        raise HTTPException(status_code=403, detail="ยกเลิกได้เฉพาะใบที่คุณเปิดเอง")
+    if claim.status != L.RETURNED:
+        raise HTTPException(status_code=409, detail=(
+            f"ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} ยกเลิกเองไม่ได้ "
+            "ยกเลิกได้เฉพาะใบที่ถูกตีกลับมาที่คุณ ถ้าใบอยู่ที่ผู้อนุมัติ ให้เขาตีกลับก่อน"))
+    try:
+        out = repo.set_status(db, claim, L.CANCELLED, payload.employee_id, "CANCEL", remark=payload.reason.strip())
+    except L.PettyRuleError as exc:
+        raise _rule_error(exc)
     return _out(db, out)
 
 
