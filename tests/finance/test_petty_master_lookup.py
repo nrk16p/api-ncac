@@ -175,6 +175,12 @@ class TestVehiclemasterFallback:
         self._patch_vm(monkeypatch, [{"เลขรถ": "nan", "ทะเบียน": "สบ.70-4515", "โปรเจค": "nan"}])
         assert petty_master.search_trucks("704515") == []
 
+    def test_office_car_without_code_uses_its_plate(self, monkeypatch):
+        _patch(monkeypatch, [])
+        self._patch_vm(monkeypatch, [{"เลขรถ": "nan", "ทะเบียน": "บร 8750", "โปรเจค": "รถสำนักงาน"}])
+        assert petty_master.search_trucks("8750") == [
+            {"truck_code": "บร 8750", "truck_plate": "บร 8750", "truck_type": ""}]
+
     def test_searches_thai_fields_with_same_pattern(self, monkeypatch):
         _patch(monkeypatch, [])
         vm = self._patch_vm(monkeypatch, [])

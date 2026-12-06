@@ -50,6 +50,15 @@ def _clean(value) -> str:
     return "" if text.lower() == "nan" else text
 
 
+# รถสำนักงานไม่มีเลขรถเป็นปกติ (ผู้ใช้บอก 6/12/2026: บร 8750) — ใช้ทะเบียนเป็นเลขรถแทน คันอื่นที่ไม่มีเลขรถยังข้าม
+OFFICE_PROJECT = "รถสำนักงาน"
+
+
+def _office_code(row: dict) -> str:
+    plate = _clean(row.get("ทะเบียน"))
+    return plate if _clean(row.get("โปรเจค")) == OFFICE_PROJECT and len(plate) <= 20 else ""
+
+
 def _truck_type(customer) -> str:
     parts = str(customer or "").strip().split()
     return _TYPE_BY_SUFFIX.get(parts[-1], "") if parts else ""
@@ -136,7 +145,7 @@ def search_trucks(query: str, limit: int = 20) -> list[dict]:
         logger.warning("vehiclemaster lookup failed for %r: %s", q, exc)
         vm_rows = []
     for row in vm_rows:
-        code = _clean(row.get("เลขรถ"))
+        code = _clean(row.get("เลขรถ")) or _office_code(row)
         if code and code not in newest:
             newest[code] = row
             out.append({"truck_code": code, "truck_plate": _clean(row.get("ทะเบียน")),
