@@ -1,5 +1,6 @@
 -- เงินสดย่อย 8/12/2026: ค่าทางด่วน (TOLL) และค่าเดินทางคนขับ (TRAVEL) กรอกได้หลายแถวในใบเดียว แบบค่าใช้จ่ายทั่วไป (Bew อนุมัติ)
 -- หัวใบเหลือ: จ่ายให้ + วิธีจ่าย + ผู้รับเงิน (+ แผนกผู้ขอ ของค่าเดินทาง) · ที่เหลือย้ายไปต่อแถว (item_fields)
+-- ลำดับช่องต่อแถวตามฟอร์มเดิม (Bew 8/12/2026) · ช่องรถ show = อยู่ตามลำดับ spec ไม่ขึ้นก่อน
 -- ค่าเดินทาง: เลิกช่อง "ค่าทางด่วน (ถ้ามี)" → เพิ่มเป็นแถวแยก บริการ = ค่าทางด่วน
 -- !! รันหลัง deploy BE (คอลัมน์ extra) และ FE ใหม่ขึ้นแล้วเท่านั้น — รันก่อน หน้าเปิดใบเก่าจะส่งแถวไม่มีเส้นทาง แล้ว BE ตีกลับ
 -- spec เดิมเก็บไว้ที่ fin_petty_expense_types_bak_20261208 (ถอยดูท้ายไฟล์) · รันซ้ำได้ (ไม่ทับ backup)
@@ -22,7 +23,7 @@ SET spec = spec || jsonb_build_object(
       ]'::jsonb,
       'item_fields', '[
         {"key": "event_date", "type": "date", "label": "วันที่ใช้ทาง", "required": true},
-        {"key": "truck", "type": "truck", "label": "รถ", "search": ["code", "plate"], "required": true},
+        {"key": "truck", "type": "truck", "label": "รถ", "search": ["code", "plate"], "required": true, "show": true},
         {"key": "driver_role", "type": "select", "label": "ประเภทคนขับ", "default": "พจส.", "options": ["พจส.", "พจร.", "ซีเนียร์", "พจส.สแปร์", "พนักงาน"], "required": true},
         {"key": "driver_name", "type": "text", "label": "ชื่อ พจส./พจร.", "required": true},
         {"key": "route_from", "type": "text", "label": "ขึ้นด่าน", "required": true},
@@ -49,15 +50,15 @@ SET spec = spec || jsonb_build_object(
       ]'::jsonb,
       'item_fields', '[
         {"key": "event_date", "type": "date", "label": "วันที่เดินทาง", "required": true},
+        {"key": "driver_role", "type": "select", "label": "ประเภทคนขับ (ถ้าผู้เดินทางเป็นคนขับ)", "options": ["พจส.", "พจร.", "ซีเนียร์", "พจส.สแปร์", "พนักงาน"], "required": false},
         {"key": "service", "type": "select", "label": "บริการ", "options": ["Grab", "Taxi", "รถตู้", "วินมอเตอร์ไซค์", "รถเมล์", "ค่าเชื้อเพลิง+สึกหรอ", "ค่าทางด่วน"], "required": true},
         {"key": "leg", "type": "select", "label": "เที่ยว", "options": ["ขาไป", "ขากลับ", "ขาไป-ขากลับ"], "required": true},
         {"key": "route_from", "type": "text", "label": "จาก", "required": true},
         {"key": "route_to", "type": "text", "label": "ไป", "required": true},
         {"key": "reason", "type": "text", "label": "เหตุที่ใช้", "required": true},
         {"key": "ref_no", "type": "text", "label": "Trip Code / รหัสการเดินทาง", "required": false},
-        {"key": "receipt_no", "type": "text", "label": "เลขที่ใบเสร็จ", "required": false},
         {"key": "truck", "type": "truck", "label": "รถที่เกี่ยวข้อง", "search": ["code", "plate"], "required": false, "show": true},
-        {"key": "driver_role", "type": "select", "label": "ประเภทคนขับ (ถ้าผู้เดินทางเป็นคนขับ)", "options": ["พจส.", "พจร.", "ซีเนียร์", "พจส.สแปร์", "พนักงาน"], "required": false},
+        {"key": "receipt_no", "type": "text", "label": "เลขที่ใบเสร็จ", "required": false},
         {"key": "rate", "type": "money", "label": "จำนวนเงิน", "required": true}
       ]'::jsonb),
     updated_at = now(),
