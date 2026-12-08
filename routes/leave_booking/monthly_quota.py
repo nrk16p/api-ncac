@@ -8,6 +8,7 @@ from database import get_db
 
 from models.leave_booking.monthly_quota import MonthlyLeaveQuota
 from models.leave_booking.daily_quota import LeaveDailyQuota
+from models.leave_booking.booking import DriverLeaveBooking
 from models.master.plant import PlantMaster
 
 from .plant import remap_plant_code
@@ -440,4 +441,68 @@ def toggle_status(
     return {
         "status": "success",
         "is_active": is_active
+    }
+
+
+# ======================================================
+# 🧹 CLEAR a fleet's month (bookings + daily quota + every quota version)
+# ======================================================
+def _row(obj) -> dict:
+    return {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
+
+
+@router.delete("/")
+def clear_month(
+    fleet: str = Query(...),
+    year: int = Query(...),
+    month: int = Query(..., ge=1, le=12),
+    db: Session = Depends(get_db)
+):
+    """
+    ล้างข้อมูลวันลาทั้งเดือนของลูกค้า — กลับไปเป็น "ยังไม่ตั้งโควต้า"
+    ลบในทรานแซกชันเดียว แล้วคืนแถวที่ลบไปให้ผู้เรียกเก็บสำรอง (กู้คืนจากที่นี่ไม่ได้)
+    """
+    first = date(year, month, 1)
+    last = date(year, month, get_days_in_month(year, month))
+
+    bookings = db.query(DriverLeaveBooking).filter(
+        DriverLeaveBooking.fleet == fleet,
+        DriverLeaveBooking.leave_date >= first,
+        DriverLeaveBooking.leave_date <= last,
+    )
+    daily = db.query(LeaveDailyQuota).filter(
+        LeaveDailyQuota.fleet == fleet,
+        LeaveDailyQuota.date >= first,
+        LeaveDailyQuota.date <= last,
+    )
+    monthly = db.query(MonthlyLeaveQuota).filter(
+        MonthlyLeaveQuota.fleet == fleet,
+        MonthlyLeaveQuota.year == year,
+        MonthlyLeaveQuota.month == month,
+    )
+
+    backup = {
+        "bookings": [_row(r) for r in bookings.all()],
+        "daily_quota": [_row(r) for r in daily.all()],
+        "monthly_quota": [_row(r) for r in monthly.all()],
+    }
+
+    try:
+        counts = {
+            "bookings": bookings.delete(synchronize_session=False),
+            "daily_quota": daily.delete(synchronize_session=False),
+            "monthly_quota": monthly.delete(synchronize_session=False),
+        }
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return {
+        "status": "success",
+        "fleet": fleet,
+        "year": year,
+        "month": month,
+        "deleted": counts,
+        "backup": backup,
     }
