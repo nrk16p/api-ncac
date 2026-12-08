@@ -1,5 +1,5 @@
 -- เงินสดย่อย 8/12/2026: ค่าทางด่วน (TOLL) และค่าเดินทางคนขับ (TRAVEL) กรอกได้หลายแถวในใบเดียว แบบค่าใช้จ่ายทั่วไป (Bew อนุมัติ)
--- หัวใบเหลือ: จ่ายให้ + วิธีจ่าย + ผู้รับเงิน (+ แผนกผู้ขอ ของค่าเดินทาง) · ที่เหลือย้ายไปต่อแถว (item_fields)
+-- หัวใบเหลือ: จ่ายให้ + วิธีจ่าย + ผู้รับเงิน · ที่เหลือย้ายไปต่อแถว (item_fields) รวมแผนกผู้ขอของค่าเดินทาง (Bew 8/12/2026)
 -- ลำดับช่องต่อแถวตามฟอร์มเดิม (Bew 8/12/2026) · ช่องรถ show = อยู่ตามลำดับ spec ไม่ขึ้นก่อน
 -- ค่าเดินทาง: เลิกช่อง "ค่าทางด่วน (ถ้ามี)" → เพิ่มเป็นแถวแยก บริการ = ค่าทางด่วน
 -- !! รันหลัง deploy BE (คอลัมน์ extra) และ FE ใหม่ขึ้นแล้วเท่านั้น — รันก่อน หน้าเปิดใบเก่าจะส่งแถวไม่มีเส้นทาง แล้ว BE ตีกลับ
@@ -45,12 +45,12 @@ SET spec = spec || jsonb_build_object(
         {"key": "period_to", "auto": "max(item.event_date)", "type": "date", "label": "ถึงวันที่", "required": true},
         {"key": "payee_name", "type": "employee", "label": "ผู้เดินทาง (สำรองจ่าย)", "required": true},
         {"key": "payment_method", "type": "select", "label": "วิธีจ่าย", "options": ["โอนเงิน", "เงินสด"], "required": true},
-        {"key": "payee_type", "type": "select", "label": "ผู้รับเงิน", "options": ["นิติบุคคล", "บุคคล/ร้านเงินสด"], "required": true},
-        {"key": "dept", "type": "select", "label": "แผนกผู้ขอ", "options": ["จัดส่ง", "ยานยนต์", "จป.", "HR", "บัญชี", "จัดซื้อ", "เชื้อเพลิง"], "required": true}
+        {"key": "payee_type", "type": "select", "label": "ผู้รับเงิน", "options": ["นิติบุคคล", "บุคคล/ร้านเงินสด"], "required": true}
       ]'::jsonb,
       'item_fields', '[
         {"key": "event_date", "type": "date", "label": "วันที่เดินทาง", "required": true},
         {"key": "driver_role", "type": "select", "label": "ประเภทคนขับ (ถ้าผู้เดินทางเป็นคนขับ)", "options": ["พจส.", "พจร.", "ซีเนียร์", "พจส.สแปร์", "พนักงาน"], "required": false},
+        {"key": "dept", "type": "select", "label": "แผนกผู้ขอ", "options": ["จัดส่ง", "ยานยนต์", "จป.", "HR", "บัญชี", "จัดซื้อ", "เชื้อเพลิง"], "required": true},
         {"key": "service", "type": "select", "label": "บริการ", "options": ["Grab", "Taxi", "รถตู้", "วินมอเตอร์ไซค์", "รถเมล์", "ค่าเชื้อเพลิง+สึกหรอ", "ค่าทางด่วน"], "required": true},
         {"key": "leg", "type": "select", "label": "เที่ยว", "options": ["ขาไป", "ขากลับ", "ขาไป-ขากลับ"], "required": true},
         {"key": "route_from", "type": "text", "label": "จาก", "required": true},

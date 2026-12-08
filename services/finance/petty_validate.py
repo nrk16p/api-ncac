@@ -40,7 +40,7 @@ def _item_filled(item: Mapping, key: str) -> bool:
 
 
 # ช่องต่อแถวของค่าทางด่วน/ค่าเดินทางที่ใบเก่า (ก่อน 8/12/2026 ยังกรอกบนหัวใบ) เก็บไว้ใน detail
-LEGACY_ITEM_KEYS = ("route_from", "route_to", "reason", "service", "leg")
+LEGACY_ITEM_KEYS = ("route_from", "route_to", "reason", "service", "leg", "dept")
 
 
 def legacy_item_extra(detail: Mapping | None) -> dict | None:

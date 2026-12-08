@@ -76,8 +76,8 @@ class TestRequiredFieldsInExtra:
         assert V._item_value({"ref_no": "A", "extra": {"ref_no": "B"}}, "ref_no") == "A"
 
     def test_legacy_extra_comes_from_the_header(self):
-        detail = {"route_from": "ดินแดง", "route_to": "บางนา", "reason": "ส่งงาน", "payee_name": "x", "leg": ""}
-        assert V.legacy_item_extra(detail) == {"route_from": "ดินแดง", "route_to": "บางนา", "reason": "ส่งงาน"}
+        detail = {"route_from": "ดินแดง", "route_to": "บางนา", "reason": "ส่งงาน", "payee_name": "x", "leg": "", "dept": "HR"}
+        assert V.legacy_item_extra(detail) == {"route_from": "ดินแดง", "route_to": "บางนา", "reason": "ส่งงาน", "dept": "HR"}
         assert V.legacy_item_extra({}) is None
         assert V.legacy_item_extra(None) is None
 
