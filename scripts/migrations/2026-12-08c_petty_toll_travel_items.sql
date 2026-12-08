@@ -1,7 +1,8 @@
 -- เงินสดย่อย 8/12/2026: ค่าทางด่วน (TOLL) และค่าเดินทางคนขับ (TRAVEL) กรอกได้หลายแถวในใบเดียว แบบค่าใช้จ่ายทั่วไป (Bew อนุมัติ)
 -- หัวใบเหลือ: จ่ายให้ + วิธีจ่าย + ผู้รับเงิน · ที่เหลือย้ายไปต่อแถว (item_fields) รวมแผนกผู้ขอของค่าเดินทาง (Bew 8/12/2026)
 -- ลำดับช่องต่อแถวตามฟอร์มเดิม (Bew 8/12/2026) · ช่องรถ show = อยู่ตามลำดับ spec ไม่ขึ้นก่อน
--- ค่าเดินทาง: เลิกช่อง "ค่าทางด่วน (ถ้ามี)" → เพิ่มเป็นแถวแยก บริการ = ค่าทางด่วน
+-- ค่าเดินทาง: ช่อง "ค่าทางด่วน (ถ้ามี)" อยู่ต่อแถว — FE แตกเป็นแถว "ค่าทางด่วน" ตอนส่งเหมือนเดิม (Bew 8/12/2026)
+-- ค่าทางด่วน: ด่านอ่อน "รถคันนี้ใน 7 วัน" ไม่เทียบแถวในใบเดียวกัน (soft.within_claim=false)
 -- !! รันหลัง deploy BE (คอลัมน์ extra) และ FE ใหม่ขึ้นแล้วเท่านั้น — รันก่อน หน้าเปิดใบเก่าจะส่งแถวไม่มีเส้นทาง แล้ว BE ตีกลับ
 -- spec เดิมเก็บไว้ที่ fin_petty_expense_types_bak_20261208 (ถอยดูท้ายไฟล์) · รันซ้ำได้ (ไม่ทับ backup)
 
@@ -31,7 +32,8 @@ SET spec = spec || jsonb_build_object(
         {"key": "reason", "type": "text", "label": "เหตุที่ใช้", "required": true},
         {"key": "ref_no", "type": "text", "label": "เลขที่ใบเสร็จ", "required": false},
         {"key": "rate", "type": "money", "label": "จำนวนเงิน", "required": true}
-      ]'::jsonb),
+      ]'::jsonb)
+    || jsonb_build_object('duplicate_check', jsonb_set(spec->'duplicate_check', '{soft,within_claim}', 'false'::jsonb)),
     updated_at = now(),
     updated_by = 'migration-2026-12-08c'
 WHERE code = 'TOLL';
@@ -51,7 +53,7 @@ SET spec = spec || jsonb_build_object(
         {"key": "event_date", "type": "date", "label": "วันที่เดินทาง", "required": true},
         {"key": "driver_role", "type": "select", "label": "ประเภทผู้ใช้", "options": ["พจส.", "พจร.", "ซีเนียร์", "พจส.สแปร์", "พนักงาน"], "required": false},
         {"key": "dept", "type": "select", "label": "แผนกผู้ขอ", "options": ["จัดส่ง", "ยานยนต์", "จป.", "HR", "บัญชี", "จัดซื้อ", "เชื้อเพลิง"], "required": true},
-        {"key": "service", "type": "select", "label": "บริการ", "options": ["Grab", "Taxi", "รถตู้", "วินมอเตอร์ไซค์", "รถเมล์", "ค่าเชื้อเพลิง+สึกหรอ", "ค่าทางด่วน"], "required": true},
+        {"key": "service", "type": "select", "label": "บริการ", "options": ["Grab", "Taxi", "รถตู้", "วินมอเตอร์ไซค์", "รถเมล์", "ค่าเชื้อเพลิง+สึกหรอ"], "required": true},
         {"key": "leg", "type": "select", "label": "เที่ยว", "options": ["ขาไป", "ขากลับ", "ขาไป-ขากลับ"], "required": true},
         {"key": "route_from", "type": "text", "label": "จาก", "required": true},
         {"key": "route_to", "type": "text", "label": "ไป", "required": true},
@@ -59,7 +61,8 @@ SET spec = spec || jsonb_build_object(
         {"key": "ref_no", "type": "text", "label": "Trip Code / รหัสการเดินทาง", "required": false},
         {"key": "truck", "type": "truck", "label": "รถที่เกี่ยวข้อง", "search": ["code", "plate"], "required": false, "show": true},
         {"key": "receipt_no", "type": "text", "label": "เลขที่ใบเสร็จ", "required": false},
-        {"key": "rate", "type": "money", "label": "จำนวนเงิน", "required": true}
+        {"key": "rate", "type": "money", "label": "จำนวนเงิน", "required": true},
+        {"key": "toll_amount", "type": "money", "label": "ค่าทางด่วน (ถ้ามี รวมในใบเดียว)", "required": false}
       ]'::jsonb),
     updated_at = now(),
     updated_by = 'migration-2026-12-08c'

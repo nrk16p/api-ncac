@@ -113,3 +113,19 @@ class TestClaimsWithExtra:
                                   actor="55555")
         out = R.approve_claim(claim.form_id, ApproveIn(employee_id="12345", attachments={"transfer": 1}), db_session)
         assert out["status"] != "PENDING_APPROVAL"
+
+
+class TestSoftWithinClaim:
+    def _spec(self, within):
+        soft = {"keys": ["event_date", "truck"], "days": 7}
+        if within is not None:
+            soft["within_claim"] = within
+        return {"duplicate_check": {"soft": soft}}
+
+    def test_toll_rows_on_one_truck_do_not_warn_each_other(self):
+        items = [_toll_row(17, "R1", 50), _toll_row(17, "R2", 60)]
+        assert V.split_duplicates(items, [], self._spec(False))["soft"] == []
+
+    def test_other_types_still_compare_rows_in_the_claim(self):
+        items = [_toll_row(17, "R1", 50), _toll_row(17, "R2", 60)]
+        assert [s["line_no"] for s in V.split_duplicates(items, [], self._spec(None))["soft"]] == [2]

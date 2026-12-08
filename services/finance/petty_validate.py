@@ -189,6 +189,8 @@ def split_duplicates(items: Iterable[Mapping], prior: Iterable[Mapping], spec: M
     cfg = spec.get("duplicate_check") or {}
     soft_days = int((cfg.get("soft") or {}).get("days", 7))
     keys = soft_keys_of(spec)
+    # ด่านอ่อนเทียบแถวในใบเดียวกันด้วยไหม · ค่าทางด่วนหลายด่านในใบเดียวคือรถคันเดิมวันเดิม ตั้ง within_claim=false (8/12/2026)
+    soft_within = (cfg.get("soft") or {}).get("within_claim", keys != ["driver"])
     hard_keys = (cfg.get("hard") or {}).get("keys")
     by_payee = L.hard_keys_by_payee(hard_keys)
     hard: list[dict] = []
@@ -217,7 +219,7 @@ def split_duplicates(items: Iterable[Mapping], prior: Iterable[Mapping], spec: M
                          "message": message})
         elif (mine := _soft_key(item, keys)) is not None:
             # ด่านอ่อนที่เทียบด้วยคน (ค่าเดินทาง) ดูเฉพาะใบอื่น — ค่าโดยสารกับค่าทางด่วนในใบเดียวคือคนเดียววันเดียว
-            soft_pool = others if keys == ["driver"] else pool
+            soft_pool = pool if soft_within else others
             for other in soft_pool:
                 if _soft_key(other, keys) != mine:
                     continue
