@@ -49,7 +49,7 @@ SET spec = spec || jsonb_build_object(
       ]'::jsonb,
       'item_fields', '[
         {"key": "event_date", "type": "date", "label": "วันที่เดินทาง", "required": true},
-        {"key": "driver_role", "type": "select", "label": "ประเภทคนขับ (ถ้าผู้เดินทางเป็นคนขับ)", "options": ["พจส.", "พจร.", "ซีเนียร์", "พจส.สแปร์", "พนักงาน"], "required": false},
+        {"key": "driver_role", "type": "select", "label": "ประเภทผู้ใช้", "options": ["พจส.", "พจร.", "ซีเนียร์", "พจส.สแปร์", "พนักงาน"], "required": false},
         {"key": "dept", "type": "select", "label": "แผนกผู้ขอ", "options": ["จัดส่ง", "ยานยนต์", "จป.", "HR", "บัญชี", "จัดซื้อ", "เชื้อเพลิง"], "required": true},
         {"key": "service", "type": "select", "label": "บริการ", "options": ["Grab", "Taxi", "รถตู้", "วินมอเตอร์ไซค์", "รถเมล์", "ค่าเชื้อเพลิง+สึกหรอ", "ค่าทางด่วน"], "required": true},
         {"key": "leg", "type": "select", "label": "เที่ยว", "options": ["ขาไป", "ขากลับ", "ขาไป-ขากลับ"], "required": true},
