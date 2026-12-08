@@ -162,6 +162,8 @@ class FinPettyClaimItem(Base):
     # ฟลีท ณ วันทำรายการจากรายงานรถประจำวัน ATMS (Mixer L / Mixer S / Trailer / Side curtain) + รหัสคนขับจาก master (7/11/2026)
     fleet = Column(String(30))
     driver_code = Column(String(30))
+    # ช่องต่อแถวที่ไม่มีคอลัมน์ของตัวเอง ตาม spec.item_fields เช่น ขึ้นด่าน/ลงด่าน/เหตุที่ใช้ ของค่าทางด่วน (Bew 8/12/2026)
+    extra = Column(JSONish)
 
     __table_args__ = (
         Index("ix_fin_petty_items_claim", "claim_id"),

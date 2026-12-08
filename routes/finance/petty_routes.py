@@ -99,7 +99,7 @@ def _item_dict(i) -> dict:
             "ref_no": i.ref_no, "qty": float(i.qty), "rate": float(i.rate),
             "amount": float(i.amount), "remark": i.remark, "driver_name": i.driver_name,
             "driver_role": i.driver_role, "tire_position": i.tire_position,
-            "fleet": i.fleet, "driver_code": i.driver_code}
+            "fleet": i.fleet, "driver_code": i.driver_code, "extra": i.extra or None}
 
 
 def _needs_debt_doc(claim, items) -> bool:
@@ -430,6 +430,8 @@ def _gate(db: Session, claim, items, stage: str, attachments: dict) -> dict:
                    # ค่าเดินทางไม่มีช่องคนขับ ผู้เดินทางคือผู้รับเงิน — ด่านอ่อน "คนเดิมใน 7 วัน" ต้องเทียบคนนี้
                    "driver_name": i.driver_name or claim.driver_name or claim.payee_name,
                    "driver_role": i.driver_role, "tire_position": i.tire_position,
+                   # ใบค่าทางด่วน/ค่าเดินทางที่เปิดก่อนกรอกหลายแถว (8/12/2026) เก็บเส้นทางไว้ที่หัวใบ ไม่มี extra
+                   "extra": i.extra or validate.legacy_item_extra(claim.detail),
                    "payee_name": claim.payee_name} for i in items]
     result = validate.validate_claim(
         {"amount": claim.amount, "dd_no": claim.dd_no, "receipt_no": claim.receipt_no,

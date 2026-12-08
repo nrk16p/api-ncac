@@ -58,6 +58,9 @@ TIRE_POSITIONS = frozenset([f"F{i}" for i in range(1, 5)] + [f"RA{i}" for i in r
                            + [f"RB{i}" for i in range(1, 14)])
 
 
+ITEM_EXTRA_MAX_KEYS = 20
+
+
 class ClaimItemIn(BaseModel):
     event_date: date
     truck_code: Optional[str] = Field(default=None, max_length=20)
@@ -72,6 +75,27 @@ class ClaimItemIn(BaseModel):
     tire_position: Optional[str] = Field(default=None, max_length=120)
     fleet: Optional[str] = Field(default=None, max_length=30)
     driver_code: Optional[str] = Field(default=None, max_length=30)
+    # ช่องของแถวที่ไม่มีคอลัมน์ (ค่าทางด่วน/ค่าเดินทาง: route_from route_to reason service leg receipt_no) — Bew 8/12/2026
+    extra: Optional[dict[str, Any]] = None
+
+    @field_validator("extra")
+    @classmethod
+    def _extra(cls, v):
+        if not v:
+            return None
+        if len(v) > ITEM_EXTRA_MAX_KEYS:
+            raise ValueError(f"ช่องเพิ่มของแถวเกิน {ITEM_EXTRA_MAX_KEYS} ช่อง")
+        out = {}
+        for key, value in v.items():
+            key = str(key).strip()
+            if not key or len(key) > 40:
+                raise ValueError("ชื่อช่องเพิ่มของแถวไม่ถูกต้อง")
+            text = " ".join(str(value).split()) if value is not None else ""
+            if len(text) > 255:
+                raise ValueError(f"ช่อง {key} ยาวเกิน 255 ตัวอักษร")
+            if text:
+                out[key] = text
+        return out or None
 
     @field_validator("driver_role")
     @classmethod

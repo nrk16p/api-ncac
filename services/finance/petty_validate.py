@@ -26,8 +26,29 @@ _FIELD_LABELS = {"dd_no": "เลขที่ใบรับสินค้า (
 _ITEM_ALIASES = {"truck": ("truck_code", "truck_plate")}
 
 
+def _item_value(item: Mapping, key: str):
+    """ค่าช่องของแถว: คอลัมน์ก่อน แล้วค่อยดูใน extra (ช่องที่ไม่มีคอลัมน์ เช่น ขึ้นด่าน/ลงด่าน)"""
+    value = item.get(key)
+    if value not in (None, ""):
+        return value
+    extra = item.get("extra")
+    return extra.get(key) if isinstance(extra, Mapping) else None
+
+
 def _item_filled(item: Mapping, key: str) -> bool:
-    return all(str(item.get(k) or "").strip() != "" for k in _ITEM_ALIASES.get(key, (key,)))
+    return all(str(_item_value(item, k) or "").strip() != "" for k in _ITEM_ALIASES.get(key, (key,)))
+
+
+# ช่องต่อแถวของค่าทางด่วน/ค่าเดินทางที่ใบเก่า (ก่อน 8/12/2026 ยังกรอกบนหัวใบ) เก็บไว้ใน detail
+LEGACY_ITEM_KEYS = ("route_from", "route_to", "reason", "service", "leg")
+
+
+def legacy_item_extra(detail: Mapping | None) -> dict | None:
+    """ใบเก่าที่แถวไม่มี extra: ยืมเส้นทาง/เหตุผลจากหัวใบ ให้ด่านช่องบังคับของ spec ใหม่ไม่ตีใบเดิมตก"""
+    if not isinstance(detail, Mapping):
+        return None
+    out = {k: detail[k] for k in LEGACY_ITEM_KEYS if str(detail.get(k) or "").strip()}
+    return out or None
 
 
 def _field_value(claim: Mapping, key: str):

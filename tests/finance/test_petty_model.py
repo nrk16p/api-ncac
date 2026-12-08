@@ -39,6 +39,7 @@ def test_item_columns_match_migration():
         "id", "claim_id", "line_no", "event_date", "truck_code", "truck_plate", "truck_type",
         "ref_no", "qty", "rate", "amount", "remark", "driver_name", "driver_role", "tire_position",
         "fleet", "driver_code",  # 2026-11-07_petty_fleet_wht.sql
+        "extra",  # 2026-12-08b_petty_items_extra.sql
     }
     assert set(FinPettyClaimItem.__table__.columns.keys()) == expected
 

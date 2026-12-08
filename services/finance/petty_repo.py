@@ -96,6 +96,7 @@ def _item_rows(claim_id: int, items: list[dict]) -> list[FinPettyClaimItem]:
             driver_name=raw.get("driver_name"), driver_role=raw.get("driver_role"),
             tire_position=raw.get("tire_position"),
             fleet=raw.get("fleet"), driver_code=raw.get("driver_code"),
+            extra=raw.get("extra") or None,
         ))
     return rows
 
