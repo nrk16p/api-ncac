@@ -36,6 +36,16 @@ STATUSES = (PENDING_HEAD, PENDING_APPROVAL, RETURNED, APPROVED, CLEAR_PENDING, A
 # ใบที่ไม่นับเป็นค่าใช้จ่ายจริง (เช็กซ้ำ ยอดต่อเดือน ลำดับใบชั่ง)
 NOT_COUNTED = (RETURNED, CANCELLED)
 
+# ผู้ดูแลทั้งองค์กร (ผู้ใช้สั่ง 9/12/2026): เห็นใบทุกคนทุกแผนก + ยกเลิกใบที่ยังไม่จ่ายเงินได้
+# FE ต้องตรงกับ PETTY_ORG_ADMIN_IDS ใน menaIT lib/finance/petty-access.ts
+ORG_ADMIN_IDS = frozenset({"680043", "680103", "670108"})
+# ยังไม่จ่ายเงิน = ยกเลิกได้ไม่กระทบยอดเงินสด · อนุมัติจ่ายแล้วต้องเคลียร์ตามรอบ ยกเลิกไม่ได้
+ORG_CANCELLABLE = (PENDING_HEAD, PENDING_APPROVAL, RETURNED)
+
+
+def is_org_admin(employee_id) -> bool:
+    return str(employee_id or "").strip() in ORG_ADMIN_IDS
+
 STATUS_LABELS = {
     PENDING_HEAD: "รอหัวหน้าอนุมัติ",
     PENDING_APPROVAL: "รอเจ้าของเงินสดอนุมัติ",
@@ -51,8 +61,8 @@ STATUS_LABELS = {
 }
 
 ALLOWED = {
-    PENDING_HEAD: (PENDING_APPROVAL, RETURNED),
-    PENDING_APPROVAL: (APPROVED, RETURNED),
+    PENDING_HEAD: (PENDING_APPROVAL, RETURNED, CANCELLED),  # ยกเลิกได้โดยผู้ดูแลทั้งองค์กร (ORG_ADMIN_IDS)
+    PENDING_APPROVAL: (APPROVED, RETURNED, CANCELLED),
     RETURNED: (PENDING_HEAD, PENDING_APPROVAL, CANCELLED),  # ส่งใหม่: TOA ให้เจ้าของเงินสดอนุมัติเองได้ → ข้ามหัวหน้า · หรือผู้เปิดยกเลิก
     APPROVED: (CLEAR_PENDING,),
     CLEAR_PENDING: (AWAITING_REVIEW, APPROVED),  # หัวหน้าไม่อนุมัติ → กลับไปให้เจ้าของเงินสดจัดรอบใหม่

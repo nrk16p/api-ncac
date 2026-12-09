@@ -277,12 +277,14 @@ def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
                 status: Optional[str] = None, month: Optional[str] = None,
                 head_approver: Optional[str] = None, head_approved_by: Optional[str] = None,
                 team_head: Optional[str] = None, dept_of: Optional[str] = None,
+                org_of: Optional[str] = None,
                 limit: int = Query(default=50, le=200), offset: int = 0,
                 db: Session = Depends(get_db)):
     """employee_id = ใบที่คนนั้นเปิด · holder = ทุกใบของกองทุนที่คนนั้นถือ · ไม่ส่งทั้งคู่ = ทุกใบ (บัญชี/การเงิน)
     head_approver = ใบรอหัวหน้าที่คนนั้นอนุมัติได้ (คิวหัวหน้า มี is_primary) · head_approved_by = ใบที่คนนั้นอนุมัติไปแล้ว
     team_head = ใบของลูกทีมคนนั้นทุกสถานะ ดูอย่างเดียว (ผู้ใช้สั่ง 26/11/2026) กรอง status/month ได้
-    dept_of = ใบของคนแผนกเดียวกับคนนั้น รวมใบตัวเอง (4/12/2026) ทุกสถานะ ใบคนอื่นดูอย่างเดียว (ผู้ใช้สั่ง 2/12/2026)"""
+    dept_of = ใบของคนแผนกเดียวกับคนนั้น รวมใบตัวเอง (4/12/2026) ทุกสถานะ ใบคนอื่นดูอย่างเดียว (ผู้ใช้สั่ง 2/12/2026)
+    org_of = ทุกใบทั้งองค์กร เฉพาะผู้ดูแลทั้งองค์กร (L.ORG_ADMIN_IDS ผู้ใช้สั่ง 9/12/2026) คนอื่น 403"""
     def _names(rows):
         return repo.employee_names(db, [x for c in rows for x in (c.created_by, c.approved_by, c.head_approved_by)])
 
@@ -301,6 +303,14 @@ def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
         page = team[offset:offset + limit]
         names = _names(page)
         return {"total": len(team), "items": [_claim_dict(c, repo.claim_items(db, c.id), names) for c in page]}
+
+    if org_of:
+        if not L.is_org_admin(org_of):
+            raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลทั้งองค์กรเท่านั้น")
+        rows, total = repo.list_claims(db, fund_ids=None, created_by=None, status=status, month=month,
+                                       limit=limit, offset=offset)
+        names = _names(rows)
+        return {"total": total, "items": [_claim_dict(c, repo.claim_items(db, c.id), names) for c in rows]}
 
     if dept_of:
         people, _ = repo.line_context(db, fresh=False)
@@ -383,6 +393,7 @@ def get_claim(form_id: str, employee_id: Optional[str] = None, db: Session = Dep
         body["can_head_approve"] = claim.status == L.PENDING_HEAD and _may_head_approve(db, claim, employee_id)
         body["can_team_view"] = _is_team_viewer(db, claim, employee_id)
         body["can_dept_view"] = _is_dept_viewer(db, claim, employee_id)
+        body["can_org_cancel"] = L.is_org_admin(employee_id) and claim.status in L.ORG_CANCELLABLE
     return body
 
 
@@ -694,14 +705,21 @@ def return_claim(form_id: str, payload: ReturnIn, db: Session = Depends(get_db),
 @router.post("/claims/{form_id}/cancel")
 def cancel_claim(form_id: str, payload: CancelIn, db: Session = Depends(get_db)):
     """ผู้เปิดใบยกเลิกเอง (ผู้ใช้สั่ง 4/12/2026) — เฉพาะใบที่ถูกตีกลับมาอยู่กับผู้เปิด ยังไม่จ่ายเงิน
-    ใบที่ถึงหัวหน้า/เจ้าของเงินสดแล้ว ต้องให้เขาตีกลับก่อน · ยกเลิกแล้วจบใบ แก้/ส่งใหม่ไม่ได้"""
+    ใบที่ถึงหัวหน้า/เจ้าของเงินสดแล้ว ต้องให้เขาตีกลับก่อน · ยกเลิกแล้วจบใบ แก้/ส่งใหม่ไม่ได้
+    ผู้ดูแลทั้งองค์กร (ผู้ใช้สั่ง 9/12/2026) ยกเลิกใบของใครก็ได้ที่ยังไม่จ่ายเงิน (L.ORG_CANCELLABLE)"""
     claim = _claim_or_404(db, form_id)
-    if claim.created_by != payload.employee_id:
-        raise HTTPException(status_code=403, detail="ยกเลิกได้เฉพาะใบที่คุณเปิดเอง")
-    if claim.status != L.RETURNED:
-        raise HTTPException(status_code=409, detail=(
-            f"ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} ยกเลิกเองไม่ได้ "
-            "ยกเลิกได้เฉพาะใบที่ถูกตีกลับมาที่คุณ ถ้าใบอยู่ที่ผู้อนุมัติ ให้เขาตีกลับก่อน"))
+    if L.is_org_admin(payload.employee_id):
+        if claim.status not in L.ORG_CANCELLABLE:
+            raise HTTPException(status_code=409, detail=(
+                f"ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} ยกเลิกไม่ได้ "
+                "ยกเลิกได้เฉพาะใบที่ยังไม่อนุมัติจ่าย (รอหัวหน้า / รอเจ้าของเงินสด / ตีกลับ)"))
+    else:
+        if claim.created_by != payload.employee_id:
+            raise HTTPException(status_code=403, detail="ยกเลิกได้เฉพาะใบที่คุณเปิดเอง")
+        if claim.status != L.RETURNED:
+            raise HTTPException(status_code=409, detail=(
+                f"ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} ยกเลิกเองไม่ได้ "
+                "ยกเลิกได้เฉพาะใบที่ถูกตีกลับมาที่คุณ ถ้าใบอยู่ที่ผู้อนุมัติ ให้เขาตีกลับก่อน"))
     try:
         out = repo.set_status(db, claim, L.CANCELLED, payload.employee_id, "CANCEL", remark=payload.reason.strip())
     except L.PettyRuleError as exc:

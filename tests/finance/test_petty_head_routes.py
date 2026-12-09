@@ -404,3 +404,39 @@ class TestApproversForTheLineLink:
         with pytest.raises(HTTPException) as exc:
             R.claim_approvers("PC-NOPE", db_session)
         assert exc.value.status_code == 404
+
+
+class TestOrgAdmins:
+    """ผู้ดูแลทั้งองค์กร (L.ORG_ADMIN_IDS ผู้ใช้สั่ง 9/12/2026) เห็นทุกใบ + ยกเลิกใบที่ยังไม่จ่ายเงินได้"""
+
+    def test_org_admin_sees_every_claim(self, db_session, claim, monkeypatch):
+        _line(monkeypatch)
+        out = R.list_claims(org_of="680103", limit=50, offset=0, db=db_session)
+        assert [c["form_id"] for c in out["items"]] == [claim.form_id]
+
+    def test_others_are_refused(self, db_session, claim, monkeypatch):
+        _line(monkeypatch)
+        with pytest.raises(HTTPException) as exc:
+            R.list_claims(org_of="55555", limit=50, offset=0, db=db_session)
+        assert exc.value.status_code == 403
+
+    def test_org_admin_cancels_a_claim_waiting_for_the_head(self, db_session, claim, monkeypatch, mails):
+        _line(monkeypatch)
+        assert R.get_claim(claim.form_id, employee_id="680043", db=db_session)["can_org_cancel"] is True
+        out = R.cancel_claim(claim.form_id, CancelIn(employee_id="680043", reason="เปิดผิด"), db_session)
+        assert out["status"] == "CANCELLED" and _actions(db_session, claim)[-1] == "CANCEL"
+
+    def test_org_admin_cannot_cancel_a_paid_claim(self, db_session, claim, monkeypatch, mails):
+        _line(monkeypatch)
+        claim.status = "APPROVED"
+        db_session.commit()
+        assert R.get_claim(claim.form_id, employee_id="680043", db=db_session)["can_org_cancel"] is False
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(claim.form_id, CancelIn(employee_id="680043", reason="x"), db_session)
+        assert exc.value.status_code == 409
+
+    def test_creator_still_cannot_cancel_while_at_the_head(self, db_session, claim, monkeypatch, mails):
+        _line(monkeypatch)
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(claim.form_id, CancelIn(employee_id="55555", reason="x"), db_session)
+        assert exc.value.status_code == 409

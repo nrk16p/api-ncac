@@ -197,9 +197,11 @@ class TestExpenseCode:
         assert self.f(None, [{"driver_role": "พจส."}]) is None
 
 
-def test_only_a_returned_claim_moves_to_cancelled_and_it_is_final_4_12_2026():
-    L.assert_transition(L.RETURNED, L.CANCELLED)
-    for status in (L.PENDING_HEAD, L.PENDING_APPROVAL, L.APPROVED, L.SENT_BACK):
+def test_only_an_unpaid_claim_moves_to_cancelled_and_it_is_final():
+    # 4/12/2026 ผู้เปิดยกเลิกใบตีกลับ · 9/12/2026 ผู้ดูแลทั้งองค์กรยกเลิกใบรออนุมัติได้ด้วย (ด่านคนอยู่ที่ route)
+    for status in L.ORG_CANCELLABLE:
+        L.assert_transition(status, L.CANCELLED)
+    for status in (L.APPROVED, L.CLEAR_PENDING, L.SENT_BACK, L.REVIEWED, L.CLOSED):
         with pytest.raises(L.PettyRuleError):
             L.assert_transition(status, L.CANCELLED)
     with pytest.raises(L.PettyRuleError):
