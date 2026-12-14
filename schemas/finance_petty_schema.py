@@ -183,6 +183,15 @@ class DdIn(BaseModel):
     dd_no: str = Field(min_length=1, max_length=50)
 
 
+class WhtIn(BaseModel):
+    """บัญชีใส่/แก้หัก ณ ที่จ่ายตอนตรวจใบ (feedback 14/12/2026: ผู้เบิกไม่ใส่ WH) · wht_amount 0 = ไม่หัก
+    wht_base/wht_rate = ยอดก่อนหักกับอัตรา (เหมือนหน้าเปิดใบ) เก็บลง detail ให้เปิดแก้แล้วคืนค่าได้"""
+    employee_id: str = Field(min_length=1, max_length=50)
+    wht_amount: Decimal = Field(ge=0)
+    wht_base: Optional[Decimal] = Field(default=None, ge=0)
+    wht_rate: Optional[Decimal] = Field(default=None, ge=0, le=1)
+
+
 class DebtDocIn(BaseModel):
     """เจ้าของเงินสดใส่เลขใบรับสภาพหนี้หลังโอนเงิน · ไม่ใส่ min/max ที่นี่
     ให้ route ตอบเป็นภาษาไทย (Pydantic พูดอังกฤษใส่ผู้ใช้)"""

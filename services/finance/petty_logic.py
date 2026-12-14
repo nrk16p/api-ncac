@@ -39,6 +39,8 @@ STATUSES = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, 
             CANCELLED)
 # ใบที่ไม่นับเป็นค่าใช้จ่ายจริง (เช็กซ้ำ ยอดต่อเดือน ลำดับใบชั่ง)
 NOT_COUNTED = (RETURNED, CANCELLED)
+# ใบที่ยังไม่ผ่านหัวหน้า/ผู้บริหาร — ด่านซ้ำตอนอนุมัติไม่นับ (ใบที่อนุมัติก่อนได้ไป ใบที่ตามมาโดนบล็อก)
+NOT_HEAD_PASSED = (PENDING_HEAD, *EXEC_STATUSES)
 
 # ผู้ดูแลทั้งองค์กร (ผู้ใช้สั่ง 9/12/2026): เห็นใบทุกคนทุกแผนก + ยกเลิกใบที่ยังไม่จ่ายเงินได้
 # FE ต้องตรงกับ PETTY_ORG_ADMIN_IDS ใน menaIT lib/finance/petty-access.ts

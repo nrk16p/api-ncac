@@ -111,6 +111,43 @@ class TestHeadApprove:
         assert exc.value.status_code == 409
 
 
+class TestDuplicateClaimAtTheHead:
+    """เปิดใบค่าชั่งซ้ำ 2 รอบ หัวหน้าอนุมัติทั้งคู่ แล้วบัญชีแนบสลิปไม่ได้ (feedback 14/12/2026)"""
+
+    def _two(self, db_session, claim_payload, weigh_items):
+        first = repo.create_claim(db_session, claim_payload(), weigh_items[:1], actor="55555")
+        again = repo.create_claim(db_session, claim_payload(), weigh_items[:1], actor="55555")
+        return first, again
+
+    def test_the_second_claim_cannot_pass_the_head_once_the_first_did(
+            self, db_session, fund, weigh_type, claim_payload, weigh_items, seq_stub, frozen_bkk, monkeypatch, mails):
+        _line(monkeypatch)
+        first, again = self._two(db_session, claim_payload, weigh_items)
+        R.head_approve_claim(first.form_id, HeadApproveIn(employee_id="600050"), db_session)
+        with pytest.raises(HTTPException) as exc:
+            R.head_approve_claim(again.form_id, HeadApproveIn(employee_id="600050"), db_session)
+        assert exc.value.status_code == 409
+        assert exc.value.detail["duplicates"][0]["form_id"] == first.form_id
+        assert repo.get_claim(db_session, again.form_id).status == "PENDING_HEAD"
+
+    def test_a_copy_still_waiting_for_the_head_does_not_block_the_first(
+            self, db_session, fund, weigh_type, claim_payload, weigh_items, seq_stub, frozen_bkk, monkeypatch, mails):
+        _line(monkeypatch)
+        first, _again = self._two(db_session, claim_payload, weigh_items)
+        R.head_approve_claim(first.form_id, HeadApproveIn(employee_id="600050"), db_session)
+        out = R.approve_claim(first.form_id, ApproveIn(employee_id="12345", attachments=FULL), db_session)
+        assert out["status"] == "APPROVED"
+
+    def test_after_the_copy_is_returned_and_cancelled_nothing_blocks(
+            self, db_session, fund, weigh_type, claim_payload, weigh_items, seq_stub, frozen_bkk, monkeypatch, mails):
+        _line(monkeypatch)
+        first, again = self._two(db_session, claim_payload, weigh_items)
+        R.head_approve_claim(first.form_id, HeadApproveIn(employee_id="600050"), db_session)
+        R.return_claim(again.form_id, ReturnIn(employee_id="600050", reason="ซ้ำกับใบแรก"), db_session)
+        out = R.approve_claim(first.form_id, ApproveIn(employee_id="12345", attachments=FULL), db_session)
+        assert out["status"] == "APPROVED"
+
+
 class TestCashOwnerWaitsForTheHead:
     def test_owner_cannot_pay_before_the_head(self, db_session, claim, monkeypatch, mails):
         _line(monkeypatch)

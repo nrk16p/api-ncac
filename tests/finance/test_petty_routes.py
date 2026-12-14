@@ -7,7 +7,7 @@ from routes.finance import petty_routes as R
 from services.finance import petty_logic as L
 from services.finance import petty_repo as repo
 from schemas.finance_petty_schema import (
-    ApproveIn, DdIn, DocNumbersIn, PayIn, ReviewIn, RoundActionIn, RoundIn, RoundRejectIn, VoucherIn,
+    ApproveIn, DdIn, DocNumbersIn, PayIn, ReviewIn, RoundActionIn, RoundIn, RoundRejectIn, VoucherIn, WhtIn,
 )
 
 pytestmark = pytest.mark.usefixtures("head_approved_claims")  # เริ่มที่ขั้นเจ้าของเงินสด (flow v3)
@@ -535,6 +535,54 @@ class TestHolderBankAccountForThePayBox:
         rows = R.list_rounds(fund_id=None, status=None, holder="12345", clear_approver=None,
                              limit=50, offset=0, db=db_session)
         assert rows and "holder_payee" not in rows[0] and "0123456789" not in str(rows)
+
+
+class TestAccountingSetsWht:
+    """ผู้เบิกไม่ใส่ WH → บัญชีตรวจแล้วเติม/แก้ได้เอง ไม่ต้องส่งกลับ (feedback 14/12/2026)"""
+
+    @pytest.fixture
+    def staff(self, db_session, monkeypatch):
+        from models.user_model import User
+        monkeypatch.delenv("FINANCE_DEPARTMENT_IDS", raising=False)
+        monkeypatch.delenv("FINANCE_EMPLOYEE_IDS", raising=False)
+        for eid, dept in (("60001", 6), ("30001", 30)):
+            db_session.add(User(username=f"u{eid}", password_hash="x", email=f"{eid}@test.local",
+                                employee_id=eid, firstname="ก", lastname="ข", department_id=dept))
+        db_session.commit()
+
+    @pytest.fixture
+    def reviewing(self, db_session, claim, sent_round):
+        R.clear_approve_round(sent_round["id"], RoundActionIn(employee_id="600100"), db_session)
+        return claim
+
+    def test_accounting_adds_wht_and_net_follows(self, db_session, reviewing, staff):
+        out = R.set_claim_wht(reviewing.form_id, WhtIn(employee_id="60001", wht_amount="16.40",
+                                                       wht_base="1640", wht_rate="0.01"), db_session)
+        assert out["wht_amount"] == 16.4 and out["wht_applicable"] is True
+        assert out["net_amount"] == pytest.approx(1640 - 16.4)
+        assert out["detail"]["wht_rate"] == 0.01 and out["detail"]["wht_base"] == 1640
+        assert out["amount"] == 1640.0  # ยอดใบ/วงเงินไม่เปลี่ยน
+
+    def test_zero_removes_it_again(self, db_session, reviewing, staff):
+        R.set_claim_wht(reviewing.form_id, WhtIn(employee_id="60001", wht_amount="16.40",
+                                                 wht_base="1640", wht_rate="0.01"), db_session)
+        out = R.set_claim_wht(reviewing.form_id, WhtIn(employee_id="60001", wht_amount="0"), db_session)
+        assert out["wht_amount"] == 0 and out["wht_applicable"] is False and "wht_rate" not in out["detail"]
+
+    def test_only_finance_staff(self, db_session, reviewing, staff):
+        with pytest.raises(HTTPException) as exc:
+            R.set_claim_wht(reviewing.form_id, WhtIn(employee_id="30001", wht_amount="10"), db_session)
+        assert exc.value.status_code == 403
+
+    def test_only_while_awaiting_review(self, db_session, claim, staff):
+        with pytest.raises(HTTPException) as exc:
+            R.set_claim_wht(claim.form_id, WhtIn(employee_id="60001", wht_amount="10"), db_session)
+        assert exc.value.status_code == 409
+
+    def test_cannot_exceed_the_claim(self, db_session, reviewing, staff):
+        with pytest.raises(HTTPException) as exc:
+            R.set_claim_wht(reviewing.form_id, WhtIn(employee_id="60001", wht_amount="5000"), db_session)
+        assert exc.value.status_code == 422
 
 
 class TestAccountingToPayment:

@@ -666,6 +666,34 @@ def set_dd(db: Session, claim: FinPettyClaim, dd_no: str, actor: str) -> FinPett
     return claim
 
 
+def set_wht(db: Session, claim: FinPettyClaim, wht_amount: Decimal, wht_base, wht_rate, actor: str) -> FinPettyClaim:
+    """บัญชีใส่/แก้หัก ณ ที่จ่ายระหว่างตรวจใบ (ผู้ใช้สั่ง 14/12/2026) — ไม่กระทบวงเงิน (ยอดใบเท่าเดิม) มีผลกับยอดจ่ายสุทธิบนใบพิมพ์/Excel"""
+    if claim.status != L.AWAITING_REVIEW:
+        raise L.PettyRuleError(
+            f"แก้หัก ณ ที่จ่ายได้เฉพาะใบที่รอบัญชีตรวจ ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)}", 409)
+    amount = Decimal(str(claim.amount or 0))
+    wht = Decimal(str(wht_amount)).quantize(Decimal("0.01"))
+    if wht > amount:
+        raise L.PettyRuleError("ยอดหัก ณ ที่จ่ายเกินยอดใบ", 422)
+    if wht_base is not None and Decimal(str(wht_base)) > amount:
+        raise L.PettyRuleError("ยอดก่อนหักเกินยอดใบ", 422)
+    before = Decimal(str(claim.wht_amount or 0))
+    detail = dict(claim.detail or {})
+    if wht > 0 and wht_base and wht_rate:
+        detail.update({"wht_base": float(wht_base), "wht_rate": float(wht_rate)})
+    else:
+        detail.pop("wht_base", None)
+        detail.pop("wht_rate", None)
+    claim.wht_amount = wht
+    claim.wht_applicable = wht > 0
+    claim.detail = detail
+    log(db, claim.id, "SET_WHT", actor, changes={"wht_amount": [float(before), float(wht)]},
+        remark=f"บัญชีแก้หัก ณ ที่จ่าย {before:,.2f} → {wht:,.2f} บาท")
+    db.commit()
+    db.refresh(claim)
+    return claim
+
+
 def set_debt_doc(db: Session, claim: FinPettyClaim, debt_doc_no: str, actor: str) -> FinPettyClaim:
     """เจ้าของเงินสดใส่เลขใบรับสภาพหนี้หลังโอนเงิน ก่อนรวมเป็นรอบ (ด่านส่งเคลียร์บังคับเมื่อมี พจร.)
     ช่วงเวลาเดียวกับ set_dd · ใบนั้นต้องมี พจร. หรือไม่ ผู้เรียกเช็กเอง"""
@@ -688,12 +716,14 @@ from datetime import timedelta  # noqa: E402
 
 
 def find_prior_items(db: Session, *, expense_type: str, keys: list[dict], days: int,
-                     exclude_claim_id: Optional[int]) -> list[dict]:
+                     exclude_claim_id: Optional[int], head_passed_only: bool = False) -> list[dict]:
     """ดึงรายการของประเภทเดียวกันที่อาจซ้ำ — จำกัดด้วยช่วงวันและรถที่อยู่ในใบนี้เท่านั้น
 
     ไม่ดึงทั้งตาราง: ช่วงวันมาจากรายการในใบ (ปกติไม่กี่วัน) แล้วปล่อยให้ index
     (event_date, truck_code) กับ (ref_no, truck_code, truck_plate) ทำงาน
     ด่านเข้มมองย้อนได้ไกลกว่าด่านอ่อน จึงขยายช่วงด้วย `days` ที่ผู้เรียกส่งมา
+    head_passed_only = นับเฉพาะใบที่ผ่านหัวหน้า/ผู้บริหารแล้ว — ด่านอนุมัติใช้ ใบที่เปิดซ้ำแล้วยังรอหัวหน้า
+    ต้องไม่ไปขวางใบแรก (ผู้ใช้สั่ง 14/12/2026: ใบซ้ำรอกันเองจนบัญชีแนบสลิปไม่ได้)
     """
     if not keys:
         return []
@@ -713,7 +743,7 @@ def find_prior_items(db: Session, *, expense_type: str, keys: list[dict], days: 
                      FinPettyClaim.driver_name)
             .join(FinPettyClaim, FinPettyClaim.id == FinPettyClaimItem.claim_id)
             .filter(FinPettyClaim.expense_type == expense_type,
-                    FinPettyClaim.status.notin_(L.NOT_COUNTED),
+                    FinPettyClaim.status.notin_(L.NOT_COUNTED + (L.NOT_HEAD_PASSED if head_passed_only else ())),
                     FinPettyClaimItem.event_date >= low,
                     FinPettyClaimItem.event_date <= high)
             .filter(FinPettyClaim.id != exclude_claim_id if exclude_claim_id else True)

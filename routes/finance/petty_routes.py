@@ -468,7 +468,7 @@ def _is_team_viewer(db: Session, claim, employee_id: str) -> bool:
 
 from datetime import datetime, timezone  # noqa: E402
 
-from schemas.finance_petty_schema import ApproveIn, CancelIn, DdIn, DebtDocIn, HeadApproveIn, ReturnIn, ReviewIn  # noqa: E402
+from schemas.finance_petty_schema import ApproveIn, CancelIn, DdIn, DebtDocIn, HeadApproveIn, ReturnIn, ReviewIn, WhtIn  # noqa: E402
 from services.finance import petty_clear as clear  # noqa: E402
 from services.finance import petty_exec as exec_rules  # noqa: E402
 from services.finance import petty_mail as mail  # noqa: E402
@@ -476,7 +476,7 @@ from services.finance import petty_validate as validate  # noqa: E402
 
 
 
-def _gate(db: Session, claim, items, stage: str, attachments: dict) -> dict:
+def _gate(db: Session, claim, items, stage: str, attachments: dict, head_passed_only: bool = False) -> dict:
     """ด่านของใบนี้ตาม spec ของประเภท — BE เป็นผู้ตัดสิน ไม่เชื่อ FE"""
     type_row = repo.get_expense_type(db, claim.expense_type)
     spec = (type_row.spec if type_row else None) or {}
@@ -497,9 +497,20 @@ def _gate(db: Session, claim, items, stage: str, attachments: dict) -> dict:
         item_dicts, spec, stage, attachments or {})
     hard_days = int(((spec.get("duplicate_check") or {}).get("hard") or {}).get("days", 365))
     prior = repo.find_prior_items(db, expense_type=claim.expense_type, keys=item_dicts,
-                                  days=hard_days, exclude_claim_id=claim.id)
+                                  days=hard_days, exclude_claim_id=claim.id, head_passed_only=head_passed_only)
     result["duplicates"] = validate.split_duplicates(item_dicts, prior, spec)
     return result
+
+
+def _block_if_already_approved(db: Session, claim) -> None:
+    """ขั้นหัวหน้า/ผู้บริหาร: รายการที่ใบอื่นผ่านอนุมัติไปแล้ว (ซ้ำเข้ม) กดอนุมัติไม่ได้ (ผู้ใช้สั่ง 14/12/2026)
+    ไม่งั้นหัวหน้าอนุมัติทั้งสองใบ แล้วไปติดตอนเจ้าของเงินสดแนบสลิป · ซ้ำอ่อนปล่อยให้เจ้าของเงินสดตัดสินพร้อมเหตุผล"""
+    gate = _gate(db, claim, repo.claim_items(db, claim.id), validate.STAGE_APPROVE, {}, head_passed_only=True)
+    hard = gate["duplicates"]["hard"]
+    if hard:
+        raise HTTPException(status_code=409, detail={
+            "error": "รายการในใบนี้อนุมัติไปแล้วในใบอื่น อนุมัติซ้ำไม่ได้ ให้ตีกลับผู้เบิก",
+            "duplicates": hard})
 
 
 def _raise_if_blocked(gate: dict, *, check_duplicates: bool, override_reason,
@@ -618,6 +629,7 @@ def _notify_exec(db: Session, claim, background=None) -> None:
 def _exec_approve(db: Session, claim, employee_id: str, background) -> dict:
     """กดขั้นผู้บริหาร → ขั้นถัดไป หรือครบแล้วไปรอเจ้าของเงินสด (คนกดคนสุดท้ายลง head_approved_by ให้หน้าจอ/ใบพิมพ์เดิม)"""
     _require_exec(db, claim, employee_id)
+    _block_if_already_approved(db, claim)
     step = _EXEC_STEP_OF[claim.status]
     people, mappings = repo.line_context(db, fresh=True)
     nxt = exec_rules.next_step(exec_rules.plan(people, mappings, claim.created_by), step)
@@ -705,6 +717,7 @@ def head_approve_claim(form_id: str, payload: HeadApproveIn, db: Session = Depen
         raise _rule_error(L.PettyRuleError(
             f"ทำรายการนี้ไม่ได้ ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} อยู่แล้ว", 409))
     _require_head(db, claim, payload.employee_id)
+    _block_if_already_approved(db, claim)
     try:
         out = repo.set_status(db, claim, L.PENDING_APPROVAL, payload.employee_id, "HEAD_APPROVE",
                               fields={"head_approved_by": payload.employee_id})
@@ -759,7 +772,7 @@ def approve_claim(form_id: str, payload: ApproveIn, db: Session = Depends(get_db
             raise HTTPException(status_code=409, detail="ใบนี้ยอดเกินอำนาจอนุมัติของเจ้าของเงินสด ต้องรอหัวหน้าอนุมัติก่อน")
         head_skipped = True
     items = repo.claim_items(db, claim.id)
-    gate = _gate(db, claim, items, validate.STAGE_APPROVE, payload.attachments)
+    gate = _gate(db, claim, items, validate.STAGE_APPROVE, payload.attachments, head_passed_only=True)
 
     clerk_email = repo.employee_email(db, claim.created_by)
     approver_email = repo.employee_email(db, payload.employee_id)
@@ -878,6 +891,20 @@ def set_claim_debt_doc(form_id: str, payload: DebtDocIn, db: Session = Depends(g
         raise HTTPException(status_code=409, detail="ใบนี้ไม่มี พจร. ไม่ต้องใส่เลขใบรับสภาพหนี้")
     try:
         out = repo.set_debt_doc(db, claim, number, payload.employee_id)
+    except L.PettyRuleError as exc:
+        raise _rule_error(exc)
+    return _out(db, out)
+
+
+@router.post("/claims/{form_id}/wht")
+def set_claim_wht(form_id: str, payload: WhtIn, db: Session = Depends(get_db)):
+    """บัญชีใส่/แก้หัก ณ ที่จ่ายตอนตรวจใบ (feedback 14/12/2026 ผู้เบิกไม่ใส่ WH บัญชีเติมเองได้ ไม่ต้องส่งกลับ)"""
+    eid = payload.employee_id.strip()
+    if not (_is_super(eid) or perms.is_superadmin(eid) or _is_finance_staff(db, eid)):
+        raise HTTPException(status_code=403, detail="เฉพาะฝ่ายบัญชี/การเงินเท่านั้น")
+    claim = _claim_or_404(db, form_id)
+    try:
+        out = repo.set_wht(db, claim, payload.wht_amount, payload.wht_base, payload.wht_rate, eid)
     except L.PettyRuleError as exc:
         raise _rule_error(exc)
     return _out(db, out)
@@ -1038,6 +1065,11 @@ def _may_see_bank_account(db: Session, holder_id: Optional[str], employee_id: Op
         return False
     if (holder_id and eid == str(holder_id)) or perms.is_superadmin(eid) or _is_super(eid):
         return True
+    return _is_finance_staff(db, eid)
+
+
+def _is_finance_staff(db: Session, eid: str) -> bool:
+    """ฝ่ายการเงิน/บัญชี ชุดเดียวกับ Advance (FINANCE_DEPARTMENT_IDS + FINANCE_EMPLOYEE_IDS)"""
     depts = [int(x) for x in adv_logic.parse_id_list(os.getenv("FINANCE_DEPARTMENT_IDS", "4,6")) if x.isdigit()]
     depts = sorted(set(depts) | perms.FINANCE_DEPARTMENT_IDS)  # แผนกการเงินรับ/จ่าย นับเป็นการเงินเสมอ
     emps = adv_logic.parse_id_list(os.getenv("FINANCE_EMPLOYEE_IDS"))
