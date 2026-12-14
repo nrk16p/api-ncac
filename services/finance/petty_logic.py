@@ -12,6 +12,10 @@ from typing import Iterable, Mapping, Optional
 
 PENDING_HEAD = "PENDING_HEAD"  # หัวหน้าของผู้ขอเบิกอนุมัติก่อนโอน (ผู้ใช้สั่ง 30/10/2026)
 PENDING_APPROVAL = "PENDING_APPROVAL"
+# ค่าเดินทางยอดสูง (spec exec_approval · Bew 14/12/2026): ผู้จัดการฝ่าย → ผู้บริหารสายงาน แทนขั้นหัวหน้า (ดู petty_exec)
+PENDING_DIV_MGR = "PENDING_DIV_MGR"
+PENDING_PATH_EXEC = "PENDING_PATH_EXEC"
+EXEC_STATUSES = (PENDING_DIV_MGR, PENDING_PATH_EXEC)
 RETURNED = "RETURNED"
 APPROVED = "APPROVED"
 CLEAR_PENDING = "CLEAR_PENDING"
@@ -31,7 +35,7 @@ def bkk_today() -> date:
 # flow v2 (ผู้ใช้สั่ง 29/10/2026): เจ้าของเงินสดอนุมัติพร้อมจ่าย → ส่งเคลียร์เป็นรอบ → หัวหน้าอนุมัติเคลียร์
 # flow v3 (ผู้ใช้สั่ง 30/10/2026): เพิ่มหัวหน้าของผู้ขอเบิกอนุมัติก่อน เจ้าของเงินสดถึงโอนได้
 # → บัญชีตรวจ (ผ่าน → ตั้งเบิก/ทำจ่ายทั้งรอบ → ปิด · ไม่ผ่าน → ตีกลับเจ้าหน้าที่ แก้แล้วส่งตรงกลับบัญชี)
-STATUSES = (PENDING_HEAD, PENDING_APPROVAL, RETURNED, APPROVED, CLEAR_PENDING, AWAITING_REVIEW, SENT_BACK, REVIEWED, CLOSED,
+STATUSES = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, RETURNED, APPROVED, CLEAR_PENDING, AWAITING_REVIEW, SENT_BACK, REVIEWED, CLOSED,
             CANCELLED)
 # ใบที่ไม่นับเป็นค่าใช้จ่ายจริง (เช็กซ้ำ ยอดต่อเดือน ลำดับใบชั่ง)
 NOT_COUNTED = (RETURNED, CANCELLED)
@@ -40,7 +44,7 @@ NOT_COUNTED = (RETURNED, CANCELLED)
 # FE ต้องตรงกับ PETTY_ORG_ADMIN_IDS ใน menaIT lib/finance/petty-access.ts
 ORG_ADMIN_IDS = frozenset({"680043", "680103", "670108"})
 # ยังไม่จ่ายเงิน = ยกเลิกได้ไม่กระทบยอดเงินสด · อนุมัติจ่ายแล้วต้องเคลียร์ตามรอบ ยกเลิกไม่ได้
-ORG_CANCELLABLE = (PENDING_HEAD, PENDING_APPROVAL, RETURNED)
+ORG_CANCELLABLE = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, RETURNED)
 
 
 def is_org_admin(employee_id) -> bool:
@@ -48,6 +52,8 @@ def is_org_admin(employee_id) -> bool:
 
 STATUS_LABELS = {
     PENDING_HEAD: "รอหัวหน้าอนุมัติ",
+    PENDING_DIV_MGR: "รอผู้จัดการฝ่ายอนุมัติ",
+    PENDING_PATH_EXEC: "รอผู้บริหารสายงานอนุมัติ",
     PENDING_APPROVAL: "รอเจ้าของเงินสดอนุมัติ",
     RETURNED: "ตีกลับผู้เบิก",
     APPROVED: "อนุมัติจ่ายแล้ว รอส่งเคลียร์",
@@ -62,8 +68,10 @@ STATUS_LABELS = {
 
 ALLOWED = {
     PENDING_HEAD: (PENDING_APPROVAL, RETURNED, CANCELLED),  # ยกเลิกได้โดยผู้ดูแลทั้งองค์กร (ORG_ADMIN_IDS)
+    PENDING_DIV_MGR: (PENDING_PATH_EXEC, PENDING_APPROVAL, RETURNED, CANCELLED),  # ไม่มีผู้บริหารสายงาน → เจ้าของเงินสด
+    PENDING_PATH_EXEC: (PENDING_APPROVAL, RETURNED, CANCELLED),
     PENDING_APPROVAL: (APPROVED, RETURNED, CANCELLED),
-    RETURNED: (PENDING_HEAD, PENDING_APPROVAL, CANCELLED),  # ส่งใหม่: TOA ให้เจ้าของเงินสดอนุมัติเองได้ → ข้ามหัวหน้า · หรือผู้เปิดยกเลิก
+    RETURNED: (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, CANCELLED),  # ส่งใหม่: TOA ให้เจ้าของเงินสดอนุมัติเองได้ → ข้ามหัวหน้า · หรือผู้เปิดยกเลิก
     APPROVED: (CLEAR_PENDING,),
     CLEAR_PENDING: (AWAITING_REVIEW, APPROVED),  # หัวหน้าไม่อนุมัติ → กลับไปให้เจ้าของเงินสดจัดรอบใหม่
     AWAITING_REVIEW: (REVIEWED, SENT_BACK),

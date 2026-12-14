@@ -70,7 +70,7 @@ def update_fund(db: Session, fund_id: int, payload: dict, actor: str) -> FinPett
 from datetime import date, date as _date  # noqa: E402
 from decimal import Decimal  # noqa: E402
 
-from sqlalchemy import func, text  # noqa: E402
+from sqlalchemy import func, or_, text  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
 
 from models.finance_petty_model import FinPettyClaim, FinPettyClaimItem, FinPettyLog  # noqa: E402
@@ -123,7 +123,7 @@ def create_claim(db: Session, payload: dict, items: list[dict], actor: str,
     for row in _item_rows(claim.id, items):
         db.add(row)
     changes = {"amount": str(claim.amount), "items": len(items)}
-    if status != L.PENDING_HEAD:
+    if status == L.PENDING_APPROVAL:
         changes["head_skipped"] = "TOA"  # เจ้าของเงินสดมีอำนาจตาม TOA ไม่ต้องผ่านหัวหน้า
     log(db, claim.id, "CREATE", actor, changes=changes)
     db.commit()
@@ -185,7 +185,9 @@ def list_claims(db: Session, *, fund_ids: Optional[list[int]], created_by: Optio
     """status คั่นด้วย , ได้ · head_approved_by = ใบที่หัวหน้าคนนั้นอนุมัติไปแล้ว (แถบอนุมัติแล้วของหัวหน้า)"""
     q = db.query(FinPettyClaim)
     if head_approved_by:
-        q = q.filter(FinPettyClaim.head_approved_by == head_approved_by)
+        q = q.filter(or_(FinPettyClaim.head_approved_by == head_approved_by,
+                         FinPettyClaim.div_mgr_approved_by == head_approved_by,
+                         FinPettyClaim.path_exec_approved_by == head_approved_by))
     if exclude_created_by:
         q = q.filter(FinPettyClaim.created_by != exclude_created_by)
     if fund_ids is not None:
@@ -258,7 +260,7 @@ def _all_or_nothing(db: Session):
         raise
 
 
-_EDITABLE = ("PENDING_HEAD", "PENDING_APPROVAL", "RETURNED", "SENT_BACK")
+_EDITABLE = ("PENDING_HEAD", "PENDING_DIV_MGR", "PENDING_PATH_EXEC", "PENDING_APPROVAL", "RETURNED", "SENT_BACK")
 
 
 def update_draft(db: Session, claim: FinPettyClaim, payload: dict, items: list[dict],
@@ -293,10 +295,12 @@ def update_draft(db: Session, claim: FinPettyClaim, payload: dict, items: list[d
     target = next_status or L.PENDING_HEAD
     claim.status = target
     claim.head_approved_by = claim.head_approved_at = None
+    claim.div_mgr_approved_by = claim.div_mgr_approved_at = None
+    claim.path_exec_approved_by = claim.path_exec_approved_at = None
     changes = {"amount": str(claim.amount)}
     if before != target:
         changes.update({"from": before, "to": target})
-    if target != L.PENDING_HEAD:
+    if target == L.PENDING_APPROVAL:
         changes["head_skipped"] = "TOA"
     log(db, claim.id, "RESUBMIT" if was_returned else "UPDATE", actor, changes=changes)
     db.commit()

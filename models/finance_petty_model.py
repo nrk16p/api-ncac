@@ -17,7 +17,7 @@ from database import Base
 # flow v2 (29/10/2026) · TRANSFERRED เลิกใช้แต่ยังอยู่ใน CHECK ให้แถวเก่าไม่ผิดกติกา
 # flow v3 (30/10/2026) เพิ่ม PENDING_HEAD = รอหัวหน้าของผู้ขอเบิกอนุมัติก่อนโอน
 PETTY_STATUSES = (
-    "PENDING_HEAD", "PENDING_APPROVAL", "RETURNED", "APPROVED", "CLEAR_PENDING", "AWAITING_REVIEW", "SENT_BACK", "REVIEWED",
+    "PENDING_HEAD", "PENDING_DIV_MGR", "PENDING_PATH_EXEC", "PENDING_APPROVAL", "RETURNED", "APPROVED", "CLEAR_PENDING", "AWAITING_REVIEW", "SENT_BACK", "REVIEWED",
     "CLOSED", "TRANSFERRED", "CANCELLED",
 )
 PETTY_BATCH_STATUSES = ("CLEAR_PENDING", "CLEAR_REJECTED", "AWAITING_REVIEW", "REVIEWED", "VOUCHERED", "CLOSED")
@@ -117,6 +117,11 @@ class FinPettyClaim(Base):
     return_reason = Column(Text)
     head_approved_by = Column(String(50))  # หัวหน้าของผู้ขอเบิกที่อนุมัติก่อนโอน (flow v3)
     head_approved_at = Column(DateTime(timezone=True))
+    # ขั้นผู้บริหารของค่าเดินทางยอดสูง (14/12/2026) — ผู้บริหารสายงานที่กดคนสุดท้ายลง head_approved_by ด้วย
+    div_mgr_approved_by = Column(String(50))
+    div_mgr_approved_at = Column(DateTime(timezone=True))
+    path_exec_approved_by = Column(String(50))
+    path_exec_approved_at = Column(DateTime(timezone=True))
     approved_by = Column(String(50))
     approved_at = Column(DateTime(timezone=True))
     transfer_date = Column(Date)

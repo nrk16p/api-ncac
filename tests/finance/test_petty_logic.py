@@ -63,8 +63,8 @@ class TestTransitions:
 
 class TestLabels:
     def test_ten_statuses(self):
-        # CANCELLED = ผู้เปิดใบยกเลิกใบที่ถูกตีกลับ (4/12/2026)
-        assert L.STATUSES == ("PENDING_HEAD", "PENDING_APPROVAL", "RETURNED", "APPROVED", "CLEAR_PENDING",
+        # CANCELLED = ผู้เปิดใบยกเลิกใบที่ถูกตีกลับ (4/12/2026) · PENDING_DIV_MGR/PATH_EXEC = ค่าเดินทางยอดสูง (14/12/2026)
+        assert L.STATUSES == ("PENDING_HEAD", "PENDING_DIV_MGR", "PENDING_PATH_EXEC", "PENDING_APPROVAL", "RETURNED", "APPROVED", "CLEAR_PENDING",
                               "AWAITING_REVIEW", "SENT_BACK", "REVIEWED", "CLOSED", "CANCELLED")
 
     def test_labels_cover_every_status_and_the_old_one(self):

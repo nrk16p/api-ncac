@@ -124,9 +124,14 @@ def _claim_dict(c, items, names: dict | None = None) -> dict:
         "created_by_name": names.get(c.created_by), "approved_by_name": names.get(c.approved_by),
         "head_approved_by": c.head_approved_by, "head_approved_by_name": names.get(c.head_approved_by),
         # TOA ให้เจ้าของเงินสดอนุมัติเอง ไม่มีขั้นหัวหน้า: ยังไม่อนุมัติ = ไม่มีชื่อหัวหน้า · อนุมัติแล้ว = ชื่อเดียวกับคนโอน
-        "head_skipped": (c.status != L.PENDING_HEAD and c.head_approved_by is None)
+        "head_skipped": (c.status not in (L.PENDING_HEAD, *L.EXEC_STATUSES) and c.head_approved_by is None)
                         or (c.head_approved_by is not None and c.head_approved_by == c.approved_by),
         "head_approved_at": c.head_approved_at.isoformat() if c.head_approved_at else None,
+        # ขั้นผู้บริหาร ค่าเดินทางยอดสูง (14/12/2026)
+        "div_mgr_approved_by": c.div_mgr_approved_by, "div_mgr_approved_by_name": names.get(c.div_mgr_approved_by),
+        "div_mgr_approved_at": c.div_mgr_approved_at.isoformat() if c.div_mgr_approved_at else None,
+        "path_exec_approved_by": c.path_exec_approved_by, "path_exec_approved_by_name": names.get(c.path_exec_approved_by),
+        "path_exec_approved_at": c.path_exec_approved_at.isoformat() if c.path_exec_approved_at else None,
         "approved_by": c.approved_by, "approved_at": c.approved_at.isoformat() if c.approved_at else None,
         "transfer_date": str(c.transfer_date) if c.transfer_date else None,
         "review_remark": c.review_remark, "return_reason": c.return_reason,
@@ -165,7 +170,8 @@ def create_claim(payload: ClaimIn, db: Session = Depends(get_db), background: Ba
         raise HTTPException(status_code=422, detail=(
             f"ประเภทนี้เปิดได้เฉพาะวงเงินของแผนก {allowed} แต่วงเงินที่เลือกเป็นแผนก {fund.division_code}"))
     _require_locked_fund(db, payload, fund)
-    status = _initial_status(db, payload.created_by, fund.holder_employee_id if fund else None, L.claim_total(items))
+    status = _initial_status(db, payload.created_by, fund.holder_employee_id if fund else None, L.claim_total(items),
+                             payload.expense_type)
     body["expense_code"] = body.get("expense_code") or expense_code_for(body.get("cost_center"), items)
     try:
         claim = repo.create_claim(db, body, items, actor=payload.created_by, status=status)
@@ -203,8 +209,26 @@ def _check_claim_rules(expense_type: str, items: list[dict]) -> None:
         raise _rule_error(exc)
 
 
-def _initial_status(db: Session, requester_id: str, holder_id: Optional[str], amount) -> str:
-    """ใบเริ่มที่ไหน: TOA ให้เจ้าของเงินสดอนุมัติเองได้ → รอเจ้าของเงินสดเลย · ไม่ได้ → รอหัวหน้าก่อน"""
+def _type_spec(db: Session, expense_type: Optional[str]) -> dict:
+    type_row = repo.get_expense_type(db, expense_type) if expense_type else None
+    return (type_row.spec if type_row else None) or {}
+
+
+def _exec_steps(db: Session, expense_type: Optional[str], requester_id: str, amount, fresh: bool = True) -> list:
+    """ขั้นผู้บริหารของใบนี้ (spec exec_approval ของประเภท + ยอดถึงเกณฑ์) · ว่าง = ทางเดิม"""
+    if not exec_rules.needs_exec(_type_spec(db, expense_type), amount):
+        return []
+    people, mappings = repo.line_context(db, fresh=fresh)
+    return exec_rules.plan(people, mappings, requester_id)
+
+
+def _initial_status(db: Session, requester_id: str, holder_id: Optional[str], amount,
+                    expense_type: Optional[str] = None) -> str:
+    """ใบเริ่มที่ไหน: ค่าเดินทางยอดสูง → ผู้บริหาร (แทนหัวหน้า ไม่มีทางลัด TOA) ·
+    TOA ให้เจ้าของเงินสดอนุมัติเองได้ → รอเจ้าของเงินสดเลย · ไม่ได้ → รอหัวหน้าก่อน"""
+    steps = _exec_steps(db, expense_type, requester_id, amount)
+    if steps:
+        return _EXEC_STATUS_OF[steps[0]]
     if _holder_covers(db, requester_id, holder_id, amount):
         return L.PENDING_APPROVAL
     return L.PENDING_HEAD
@@ -216,9 +240,12 @@ def _holder_covers(db: Session, requester_id: str, holder_id: Optional[str], amo
 
 
 def _notify_next(db: Session, claim, background) -> None:
-    """อีเมลคนที่ต้องกดต่อ: รอหัวหน้า → หัวหน้าตามสายงาน · ข้ามหัวหน้า → เจ้าของเงินสด"""
+    """อีเมลคนที่ต้องกดต่อ: รอหัวหน้า → หัวหน้าตามสายงาน · ข้ามหัวหน้า → เจ้าของเงินสด · ขั้นผู้บริหาร → log อย่างเดียว"""
     if claim.status == L.PENDING_HEAD:
         _notify_heads(db, claim, background)
+        return
+    if claim.status in L.EXEC_STATUSES:
+        _notify_exec(db, claim)
         return
     fund = repo.get_fund(db, claim.fund_id)
     holder_email = repo.employee_email(db, fund.holder_employee_id) if fund else None
@@ -243,8 +270,10 @@ def payee_month(payee_name: str, month: str, exclude_claim_id: Optional[int] = N
 
 
 @router.get("/claims/route-preview")
-def route_preview(created_by: str, fund_id: int, amount: Decimal = Query(ge=0), db: Session = Depends(get_db)):
-    """หน้าเปิดใบถามก่อนส่ง: ใบนี้จะไปหาใคร (เจ้าของเงินสดเลย หรือหัวหน้าระดับไหนก่อน) ตาม TOA"""
+def route_preview(created_by: str, fund_id: int, amount: Decimal = Query(ge=0), expense_type: Optional[str] = None,
+                  db: Session = Depends(get_db)):
+    """หน้าเปิดใบถามก่อนส่ง: ใบนี้จะไปหาใคร (เจ้าของเงินสดเลย หรือหัวหน้าระดับไหนก่อน) ตาม TOA
+    exec_steps = ขั้นผู้บริหารของค่าเดินทางยอดสูง (ว่าง = ไม่เข้า) — มีแล้วไม่ใช้ทางลัด TOA"""
     fund = repo.get_fund(db, fund_id)
     holder_id = fund.holder_employee_id if fund else None
     people, mappings = repo.line_context(db, fresh=False)
@@ -253,13 +282,16 @@ def route_preview(created_by: str, fund_id: int, amount: Decimal = Query(ge=0), 
     required = clear.toa_required_level(tiers, requester.get("level"), amount) if amount > 0 else None
     covers = amount > 0 and clear.holder_covers(people, mappings, tiers, created_by, holder_id, amount)
     holder_name = repo.employee_names(db, [holder_id]).get(holder_id) if holder_id else None
-    return {"head_required": not covers, "required_level": required,
+    exec_steps = _exec_steps(db, expense_type, created_by, amount, fresh=False) if amount > 0 else []
+    return {"head_required": not covers and not exec_steps, "required_level": required,
+            "exec_steps": exec_steps,
             "holder_employee_id": holder_id, "holder_name": holder_name,
             "over_cap": Decimal(str(amount)) > L.CLAIM_MAX_AMOUNT, "cap": float(L.CLAIM_MAX_AMOUNT)}
 
 
 def _out(db: Session, claim) -> dict:
-    names = repo.employee_names(db, [claim.created_by, claim.approved_by, claim.head_approved_by])
+    names = repo.employee_names(db, [claim.created_by, claim.approved_by, claim.head_approved_by,
+                                     claim.div_mgr_approved_by, claim.path_exec_approved_by])
     items = repo.claim_items(db, claim.id)
     body = _claim_dict(claim, items, names)
     seq = repo.month_sequence(db, claim, items)  # ใบที่เท่าไรของรถคันนั้นในเดือน (เฉพาะรายละเอียดใบ)
@@ -286,7 +318,8 @@ def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
     dept_of = ใบของคนแผนกเดียวกับคนนั้น รวมใบตัวเอง (4/12/2026) ทุกสถานะ ใบคนอื่นดูอย่างเดียว (ผู้ใช้สั่ง 2/12/2026)
     org_of = ทุกใบทั้งองค์กร เฉพาะผู้ดูแลทั้งองค์กร (L.ORG_ADMIN_IDS ผู้ใช้สั่ง 9/12/2026) คนอื่น 403"""
     def _names(rows):
-        return repo.employee_names(db, [x for c in rows for x in (c.created_by, c.approved_by, c.head_approved_by)])
+        return repo.employee_names(db, [x for c in rows for x in (c.created_by, c.approved_by, c.head_approved_by,
+                                                                  c.div_mgr_approved_by, c.path_exec_approved_by)])
 
     if team_head:
         rows, _ = repo.list_claims(db, fund_ids=None, created_by=None, status=status, month=month,
@@ -321,7 +354,8 @@ def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
         return {"total": total, "items": [_claim_dict(c, repo.claim_items(db, c.id), names) for c in rows]}
 
     if head_approver:
-        pending, _ = repo.list_claims(db, fund_ids=None, created_by=None, status=L.PENDING_HEAD, month=month,
+        queue = ",".join((L.PENDING_HEAD, *L.EXEC_STATUSES))
+        pending, _ = repo.list_claims(db, fund_ids=None, created_by=None, status=queue, month=month,
                                       limit=HEAD_QUEUE_CAP, offset=0, exclude_created_by=head_approver)
         people, mappings = repo.line_context(db, fresh=False)
         holders = {f.id: f.holder_employee_id for f in repo.list_funds(db, active_only=False)}
@@ -330,6 +364,16 @@ def list_claims(employee_id: Optional[str] = None, holder: Optional[str] = None,
         is_super = _is_super(head_approver)
         mine = []
         for c in pending:
+            if c.status in L.EXEC_STATUSES:
+                key = ("exec", c.created_by, c.status)
+                if key not in roles:
+                    step = _EXEC_STEP_OF[c.status]
+                    roles[key] = (True, True) if is_super else (
+                        exec_rules.can_approve(people, mappings, c.created_by, step, head_approver),
+                        exec_rules.is_notified(people, mappings, c.created_by, step, head_approver))
+                if roles[key][0]:
+                    mine.append((c, roles[key][1]))
+                continue
             key = (c.created_by, holders.get(c.fund_id), c.amount)
             if key not in roles:
                 roles[key] = (True, True) if is_super else _head_roles_in(people, mappings, c.created_by, key[1], head_approver, tiers, c.amount)
@@ -390,7 +434,8 @@ def get_claim(form_id: str, employee_id: Optional[str] = None, db: Session = Dep
     body = _out(db, claim)
     body["logs"] = _claim_logs(db, claim)
     if employee_id:
-        body["can_head_approve"] = claim.status == L.PENDING_HEAD and _may_head_approve(db, claim, employee_id)
+        body["can_head_approve"] = ((claim.status == L.PENDING_HEAD and _may_head_approve(db, claim, employee_id))
+                                    or (claim.status in L.EXEC_STATUSES and _may_exec_approve(db, claim, employee_id)))
         body["can_team_view"] = _is_team_viewer(db, claim, employee_id)
         body["can_dept_view"] = _is_dept_viewer(db, claim, employee_id)
         body["can_org_cancel"] = L.is_org_admin(employee_id) and claim.status in L.ORG_CANCELLABLE
@@ -425,6 +470,7 @@ from datetime import datetime, timezone  # noqa: E402
 
 from schemas.finance_petty_schema import ApproveIn, CancelIn, DdIn, DebtDocIn, HeadApproveIn, ReturnIn, ReviewIn  # noqa: E402
 from services.finance import petty_clear as clear  # noqa: E402
+from services.finance import petty_exec as exec_rules  # noqa: E402
 from services.finance import petty_mail as mail  # noqa: E402
 from services.finance import petty_validate as validate  # noqa: E402
 
@@ -530,6 +576,68 @@ def _require_head(db: Session, claim, employee_id: str) -> None:
         raise HTTPException(status_code=403, detail="เฉพาะหัวหน้าของผู้ขอเบิกเท่านั้น")
 
 
+_EXEC_STEP_OF = {L.PENDING_DIV_MGR: exec_rules.STEP_DIV_MGR, L.PENDING_PATH_EXEC: exec_rules.STEP_PATH_EXEC}
+_EXEC_STATUS_OF = {step: status for status, step in _EXEC_STEP_OF.items()}
+_EXEC_STEP_LABEL = {exec_rules.STEP_DIV_MGR: "ผู้จัดการฝ่าย", exec_rules.STEP_PATH_EXEC: "ผู้บริหารสายงาน"}
+
+
+def _may_exec_approve(db: Session, claim, employee_id: str) -> bool:
+    if claim.status not in L.EXEC_STATUSES:
+        return False
+    if _is_super(employee_id):
+        return True
+    people, mappings = repo.line_context(db, fresh=True)
+    return exec_rules.can_approve(people, mappings, claim.created_by, _EXEC_STEP_OF[claim.status], employee_id)
+
+
+def _require_exec(db: Session, claim, employee_id: str) -> None:
+    if not _may_exec_approve(db, claim, employee_id):
+        label = _EXEC_STEP_LABEL.get(_EXEC_STEP_OF.get(claim.status), "ผู้บริหาร")
+        raise HTTPException(status_code=403, detail=f"เฉพาะ{label}ของผู้ขอเบิกเท่านั้น")
+
+
+def _notify_exec(db: Session, claim) -> None:
+    """ขั้นผู้บริหาร: ยังไม่ส่งอีเมลจริง (Bew 14/12/2026) — log ว่าจะแจ้งใคร · ล้มก็ไม่กระทบใบ"""
+    try:
+        step = _EXEC_STEP_OF[claim.status]
+        people, mappings = repo.line_context(db, fresh=False)
+        _, notify = exec_rules.approvers(people, mappings, claim.created_by, step)
+        name = repo.employee_names(db, [claim.created_by]).get(claim.created_by)
+        mail.notify_exec_pending(claim.form_id, _EXEC_STEP_LABEL[step], name, claim.amount,
+                                 [p["employee_id"] for p in notify])
+    except Exception:  # noqa: BLE001
+        logger.exception("petty exec notify failed: %s", claim.form_id)
+
+
+def _exec_approve(db: Session, claim, employee_id: str, background) -> dict:
+    """กดขั้นผู้บริหาร → ขั้นถัดไป หรือครบแล้วไปรอเจ้าของเงินสด (คนกดคนสุดท้ายลง head_approved_by ให้หน้าจอ/ใบพิมพ์เดิม)"""
+    _require_exec(db, claim, employee_id)
+    step = _EXEC_STEP_OF[claim.status]
+    people, mappings = repo.line_context(db, fresh=True)
+    nxt = exec_rules.next_step(exec_rules.plan(people, mappings, claim.created_by), step)
+    prefix = "div_mgr" if step == exec_rules.STEP_DIV_MGR else "path_exec"
+    fields = {f"{prefix}_approved_by": employee_id, f"{prefix}_approved_at": datetime.now(timezone.utc)}
+    target = _EXEC_STATUS_OF[nxt] if nxt else L.PENDING_APPROVAL
+    if target == L.PENDING_APPROVAL:
+        fields["head_approved_by"] = employee_id
+    try:
+        out = repo.set_status(db, claim, target, employee_id, f"{step}_APPROVE", fields=fields)
+    except L.PettyRuleError as exc:
+        raise _rule_error(exc)
+    if target == L.PENDING_APPROVAL:
+        fund = repo.get_fund(db, out.fund_id)
+        holder_email = repo.employee_email(db, fund.holder_employee_id) if fund else None
+        approver_name = repo.employee_names(db, [employee_id]).get(employee_id)
+        args = (out.form_id, approver_name, out.amount, holder_email)
+        if background is not None:
+            background.add_task(mail.notify_head_approved, *args)
+        else:
+            mail.notify_head_approved(*args)
+    else:
+        _notify_exec(db, out)
+    return _out(db, out)
+
+
 def _notify_heads(db: Session, claim, background) -> None:
     """อีเมลหาหัวหน้าชั้นที่ต้องอนุมัติ (สาขาเดียวกันก่อน) — ไม่มีใครก็ข้าม ไม่ทำให้การเปิดใบล้ม"""
     try:
@@ -564,6 +672,11 @@ def claim_approvers(form_id: str, db: Session = Depends(get_db)):
         required = clear.toa_required_level(tiers, (people.get(claim.created_by) or {}).get("level"), claim.amount)
         ids = [str(p["employee_id"]) for p in
                clear.head_notify(people, mappings, claim.created_by, holder_id, tiers, claim.amount)]
+    elif claim.status in L.EXEC_STATUSES:
+        step = _EXEC_STEP_OF[claim.status].lower()  # div_mgr / path_exec
+        people, mappings = repo.line_context(db, fresh=False)
+        ids = [str(p["employee_id"]) for p in exec_rules.approvers(people, mappings, claim.created_by,
+                                                                    _EXEC_STEP_OF[claim.status])[1]]
     elif claim.status == L.PENDING_APPROVAL:
         step = "holder"
         ids = [holder_id] if holder_id else []
@@ -580,6 +693,8 @@ def head_approve_claim(form_id: str, payload: HeadApproveIn, db: Session = Depen
                        background: BackgroundTasks = None):
     """หัวหน้าของผู้ขอเบิกอนุมัติ → ใบไปรอเจ้าของเงินสดอนุมัติพร้อมโอน (ยังไม่ตัดวงเงิน)"""
     claim = _claim_or_404(db, form_id)
+    if claim.status in L.EXEC_STATUSES:  # ขั้นผู้บริหารใช้ปุ่ม/endpoint เดียวกับหัวหน้า (14/12/2026)
+        return _exec_approve(db, claim, payload.employee_id, background)
     if claim.status != L.PENDING_HEAD:
         raise _rule_error(L.PettyRuleError(
             f"ทำรายการนี้ไม่ได้ ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} อยู่แล้ว", 409))
@@ -615,12 +730,13 @@ def update_claim(form_id: str, payload: ClaimIn, db: Session = Depends(get_db), 
     before = claim.status
     next_status = None
     if claim.status != L.SENT_BACK:
-        next_status = _initial_status(db, claim.created_by, _holder_of(db, claim), L.claim_total(items))
+        next_status = _initial_status(db, claim.created_by, _holder_of(db, claim), L.claim_total(items),
+                                      claim.expense_type)
     try:
         out = repo.update_draft(db, claim, body, items, actor=payload.created_by, next_status=next_status)
     except L.PettyRuleError as exc:
         raise _rule_error(exc)
-    if out.status in (L.PENDING_HEAD, L.PENDING_APPROVAL) and before != out.status:
+    if out.status in (L.PENDING_HEAD, L.PENDING_APPROVAL, *L.EXEC_STATUSES) and before != out.status:
         _notify_next(db, out, background)  # ส่งใหม่หลังถูกตีกลับ หรือแก้แล้วเริ่มอนุมัติใหม่
     return _out(db, out)
 
@@ -687,6 +803,9 @@ def return_claim(form_id: str, payload: ReturnIn, db: Session = Depends(get_db),
     if claim.status == L.PENDING_HEAD:  # ขั้นหัวหน้า: หัวหน้าตีกลับ (เจ้าของเงินสดยังไม่ถึงคิว)
         _require_head(db, claim, payload.employee_id)
         action = "HEAD_RETURN"
+    elif claim.status in L.EXEC_STATUSES:  # ผู้บริหารตีกลับ
+        _require_exec(db, claim, payload.employee_id)
+        action = f"{_EXEC_STEP_OF[claim.status]}_RETURN"
     else:
         _require_holder(db, claim, payload.employee_id)
     clerk_email = repo.employee_email(db, claim.created_by)
