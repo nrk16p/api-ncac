@@ -197,8 +197,18 @@ def notify_round_rejected(batch_id: int, batch_no: str, reason: str, holder_emai
                             render_round_rejected(batch_id, batch_no, reason))
 
 
-def notify_exec_pending(form_id: str, step_label: str, requester_name, amount, approver_ids: list) -> None:
-    """ขั้นผู้บริหาร (ค่าเดินทางยอดสูง 14/12/2026) — ยังไม่ส่งอีเมลจริง (Bew สั่ง) เขียน log ว่าจะแจ้งใครเท่านั้น
-    ผู้อนุมัติเห็นใบในคิวอนุมัติ หรือผู้เปิดใบส่งลิงก์ให้เอง"""
-    log.info("petty exec notify (log only, not sent): %s %s requester=%s amount=%s to=%s",
-             form_id, step_label, requester_name, amount, ",".join(str(a) for a in approver_ids or []) or "-")
+def render_exec_pending(form_id: str, step_label: str, requester_name: Optional[str], amount) -> str:
+    return _card("เงินสดย่อย", "รอท่านอนุมัติ",
+                 f"ใบเบิกค่าเดินทางยอดถึงเกณฑ์ผู้บริหาร รอ{step_label}พิจารณา",
+                 [("เลขที่", form_id), ("ผู้ขอเบิก", requester_name or "-"), ("ยอดเบิก", _money(amount)),
+                  ("สถานะ", f"รอ{step_label}อนุมัติ")], _claim_url(form_id))
+
+
+def notify_exec_pending(form_id: str, step_label: str, requester_name, amount, to: list) -> None:
+    """ขั้นผู้บริหาร (ค่าเดินทางยอดสูง 14/12/2026) — อีเมลถึงผู้จัดการฝ่าย/ผู้บริหารสายงานที่ระบบแจ้ง (ไม่รวม NEVER_EMAIL)"""
+    to = [a for a in dict.fromkeys(to or []) if a]
+    if not to:
+        log.info("petty exec email skipped (no recipient): %s %s", form_id, step_label)
+        return
+    mail.send_finance_email(to, f"{PREFIX} รอ{step_label}อนุมัติ {form_id}",
+                            render_exec_pending(form_id, step_label, requester_name, amount))

@@ -245,7 +245,7 @@ def _notify_next(db: Session, claim, background) -> None:
         _notify_heads(db, claim, background)
         return
     if claim.status in L.EXEC_STATUSES:
-        _notify_exec(db, claim)
+        _notify_exec(db, claim, background)
         return
     fund = repo.get_fund(db, claim.fund_id)
     holder_email = repo.employee_email(db, fund.holder_employee_id) if fund else None
@@ -596,17 +596,23 @@ def _require_exec(db: Session, claim, employee_id: str) -> None:
         raise HTTPException(status_code=403, detail=f"เฉพาะ{label}ของผู้ขอเบิกเท่านั้น")
 
 
-def _notify_exec(db: Session, claim) -> None:
-    """ขั้นผู้บริหาร: ยังไม่ส่งอีเมลจริง (Bew 14/12/2026) — log ว่าจะแจ้งใคร · ล้มก็ไม่กระทบใบ"""
+def _notify_exec(db: Session, claim, background=None) -> None:
+    """ขั้นผู้บริหาร: อีเมลถึงคนที่ระบบแจ้ง (ไม่รวม exec_rules.NEVER_EMAIL) · ล้มก็ไม่กระทบใบ"""
     try:
         step = _EXEC_STEP_OF[claim.status]
         people, mappings = repo.line_context(db, fresh=False)
         _, notify = exec_rules.approvers(people, mappings, claim.created_by, step)
+        emails = [repo.employee_email(db, p["employee_id"]) for p in notify]
         name = repo.employee_names(db, [claim.created_by]).get(claim.created_by)
-        mail.notify_exec_pending(claim.form_id, _EXEC_STEP_LABEL[step], name, claim.amount,
-                                 [p["employee_id"] for p in notify])
     except Exception:  # noqa: BLE001
         logger.exception("petty exec notify failed: %s", claim.form_id)
+        db.rollback()
+        return
+    args = (claim.form_id, _EXEC_STEP_LABEL[step], name, claim.amount, emails)
+    if background is not None:
+        background.add_task(mail.notify_exec_pending, *args)
+    else:
+        mail.notify_exec_pending(*args)
 
 
 def _exec_approve(db: Session, claim, employee_id: str, background) -> dict:
@@ -634,7 +640,7 @@ def _exec_approve(db: Session, claim, employee_id: str, background) -> dict:
         else:
             mail.notify_head_approved(*args)
     else:
-        _notify_exec(db, out)
+        _notify_exec(db, out, background)
     return _out(db, out)
 
 

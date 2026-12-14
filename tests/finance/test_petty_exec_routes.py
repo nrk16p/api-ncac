@@ -4,8 +4,6 @@
 ผอ.สาย 800080 (ระดับ 8 ผูกฝ่าย 7) · หัวหน้า TOA 600050 (ระดับ 3) · เจ้าของเงินสด 12345
 ใช้ประเภทค่าชั่งของชุดทดสอบเดิม แค่เติม exec_approval ลง spec (กติกาไม่ผูกกับประเภท)
 """
-import logging
-
 import pytest
 from fastapi import HTTPException
 
@@ -88,14 +86,17 @@ def test_no_division_manager_skips_to_path_exec(db_session, fund, exec_type, cla
     assert _open(db_session, claim_payload, weigh_items)["status"] == "PENDING_PATH_EXEC"
 
 
-def test_notify_is_log_only(db_session, fund, exec_type, claim_payload, weigh_items, seq_stub, frozen_bkk,
-                            monkeypatch, mails, caplog):
+def test_division_manager_gets_email_when_opened(db_session, fund, exec_type, claim_payload, weigh_items, seq_stub,
+                                                 frozen_bkk, monkeypatch, mails):
     _toa(monkeypatch)
     _line(monkeypatch)
-    with caplog.at_level(logging.INFO, logger="services.finance.petty_mail"):
-        _open(db_session, claim_payload, weigh_items)
-    assert mails == []
-    assert "not sent" in caplog.text and "600090" in caplog.text
+    _open(db_session, claim_payload, weigh_items)
+    assert mails == [(["600090@x"], mails[0][1])] and "ผู้จัดการฝ่าย" in mails[0][1]
+
+
+def test_path_exec_email_goes_to_deputy_after_manager(db_session, opened, mails):
+    R.head_approve_claim(opened["form_id"], HeadApproveIn(employee_id="600090"), db_session)
+    assert mails[-1][0] == ["700070@x"] and "ผู้บริหารสายงาน" in mails[-1][1]
 
 
 def test_queue_and_detail_show_claim_to_the_manager(db_session, opened):

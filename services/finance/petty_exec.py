@@ -6,7 +6,8 @@ spec ของประเภทตั้ง `exec_approval: {"min_amount": 1000
 - ผู้จัดการฝ่าย = ระดับ 5–6 ในฝ่าย (division) เดียวกับผู้เปิดใบ คนใดคนหนึ่งกดได้ · ไม่มี = ข้ามขั้น
 - ผู้บริหารสายงาน = รอง ผอ. (7) / ผอ.สาย (8) ที่ form_approver_divisions ผูกกับฝ่ายนั้น + ระดับ 9 ที่ดูแลฝ่ายนั้น
   ใครก็ได้ในกลุ่มนี้กดแทนกันได้ · แจ้ง (log) ชั้นต่ำสุดที่มีคน
-- ต้องระดับสูงกว่าผู้เปิดใบ · ห้ามอนุมัติใบตัวเอง · ไม่ส่งอีเมลจริง (petty_mail.notify_exec_pending เขียน log)
+- ต้องระดับสูงกว่าผู้เปิดใบ · ห้ามอนุมัติใบตัวเอง
+- อีเมลถึงคนที่แจ้ง (petty_mail.notify_exec_pending) ยกเว้น NEVER_EMAIL ที่กดได้แต่ไม่รับอีเมล (Bew 14/12/2026)
 
 ไฟล์นี้ไม่แตะฐานข้อมูล — people/mappings มาจาก approval_repo.load_context
 """
@@ -24,6 +25,8 @@ STEPS = (STEP_DIV_MGR, STEP_PATH_EXEC)
 DIV_MGR_LEVELS = (5, 6)       # Manager / Senior Manager
 PATH_EXEC_LEVELS = (7, 8)     # Deputy C-level (รอง ผอ.สาย) / C-level (ผอ.สาย) — ต้องผูกฝ่ายใน form_approver_divisions
 TOP_LEVEL = rules.ORG_WIDE_LEVEL
+# ผู้บริหารที่อนุมัติแทนได้แต่ไม่ต้องได้อีเมล (Bew 14/12/2026) — ฝ่ายที่เหลือแต่ท่านเหล่านี้ = ไม่มีใครได้อีเมล
+NEVER_EMAIL = frozenset({"563328", "360002"})
 
 
 def _amount(value) -> Decimal:
@@ -81,11 +84,13 @@ def path_execs(people: Mapping[str, Mapping], mappings: Mapping[str, Iterable[in
 
 def approvers(people: Mapping[str, Mapping], mappings: Mapping[str, Iterable[int]], requester_id: Optional[str],
               step: str) -> tuple[list, list]:
-    """(คนที่กดได้, คนที่แจ้ง) ของขั้นนั้น"""
+    """(คนที่กดได้, คนที่แจ้ง) ของขั้นนั้น · คนที่แจ้งไม่รวม NEVER_EMAIL"""
     if step == STEP_DIV_MGR:
-        managers = div_managers(people, requester_id)
-        return managers, managers
-    return path_execs(people, mappings, requester_id)
+        eligible = div_managers(people, requester_id)
+        notify = eligible
+    else:
+        eligible, notify = path_execs(people, mappings, requester_id)
+    return eligible, [p for p in notify if str(p["employee_id"]) not in NEVER_EMAIL]
 
 
 def plan(people: Mapping[str, Mapping], mappings: Mapping[str, Iterable[int]], requester_id: Optional[str]) -> list:

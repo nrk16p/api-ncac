@@ -65,6 +65,15 @@ def test_excluded_and_self_never_approve():
     assert not E.can_approve(PEOPLE, MAPPINGS, "100001", E.STEP_DIV_MGR, "100004")
 
 
+def test_never_email_can_approve_but_gets_no_email():
+    people = {k: v for k, v in PEOPLE.items() if k not in ("650400",)}
+    eligible, notify = E.path_execs(people, MAPPINGS, "100001")
+    assert "563328" in _ids(eligible) and notify == [p for p in notify if p["employee_id"] == "563328"]
+    _, notify = E.approvers(people, MAPPINGS, "100001", E.STEP_PATH_EXEC)
+    assert notify == []
+    assert E.can_approve(people, MAPPINGS, "100001", E.STEP_PATH_EXEC, "563328")
+
+
 def test_next_step():
     steps = [E.STEP_DIV_MGR, E.STEP_PATH_EXEC]
     assert E.next_step(steps, E.STEP_DIV_MGR) == E.STEP_PATH_EXEC
