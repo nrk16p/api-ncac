@@ -548,7 +548,7 @@ def _require_holder(db: Session, claim, employee_id: str):
     fund = repo.get_fund(db, claim.fund_id)
     if fund is not None and _is_super(employee_id):
         return fund
-    if fund is None or fund.holder_employee_id != employee_id:
+    if not L.is_fund_holder(fund, employee_id):
         raise HTTPException(status_code=403, detail="เฉพาะผู้อนุมัติของกองทุนนี้เท่านั้น")
     return fund
 
@@ -1057,13 +1057,15 @@ def _round_logs(db: Session, b) -> list[dict]:
              "remark": e["remark"]} for e in events]
 
 
-def _may_see_bank_account(db: Session, holder_id: Optional[str], employee_id: Optional[str]) -> bool:
+def _may_see_bank_account(db: Session, holder_id: Optional[str], employee_id: Optional[str], fund_key=None) -> bool:
     """เลขบัญชีของเจ้าของเงินสด: เจ้าของเอง ฝ่ายการเงิน/บัญชี (ชุดเดียวกับ Advance: FINANCE_DEPARTMENT_IDS
     ค่าเริ่มต้น 4,6 + FINANCE_EMPLOYEE_IDS) และ superadmin เท่านั้น"""
     eid = str(employee_id or "").strip()
     if not eid:
         return False
     if (holder_id and eid == str(holder_id)) or perms.is_superadmin(eid) or _is_super(eid):
+        return True
+    if fund_key and L.is_co_holder(*fund_key, eid):
         return True
     return _is_finance_staff(db, eid)
 
@@ -1081,7 +1083,8 @@ def _round_out(db: Session, b, employee_id: Optional[str] = None, with_payee: bo
     (BE ไม่มี auth — ไม่ใส่ในรายการ และไม่ใส่ในคำตอบของปุ่ม หน้าเว็บดึงรายละเอียดใหม่หลังกดอยู่แล้ว)"""
     claims = repo.round_claims(db, b.id)
     body = _round_dict(db, b, claims=claims)
-    if with_payee and _may_see_bank_account(db, body["holder_employee_id"], employee_id):
+    fund_key = (body["branch_code"], body["division_code"])
+    if with_payee and _may_see_bank_account(db, body["holder_employee_id"], employee_id, fund_key):
         body["holder_payee"] = repo.payee_account(db, body["holder_employee_id"])
     body["logs"] = _round_logs(db, b)
     claim_names = repo.employee_names(db, [x for c in claims for x in (c.created_by, c.approved_by)])
@@ -1140,7 +1143,7 @@ def create_round(payload: RoundIn, db: Session = Depends(get_db), background: Ba
     fund = repo.get_fund(db, payload.fund_id)
     if fund is None:
         raise HTTPException(status_code=404, detail="ไม่พบกองทุน")
-    if fund.holder_employee_id != payload.employee_id and not _is_super(payload.employee_id):
+    if not L.is_fund_holder(fund, payload.employee_id) and not _is_super(payload.employee_id):
         raise HTTPException(status_code=403, detail="ส่งเคลียร์ได้เฉพาะเจ้าของเงินสดของกองทุนนี้")
 
     blocked, no_debt_doc = [], []

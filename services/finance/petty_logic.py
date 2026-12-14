@@ -52,6 +52,31 @@ ORG_CANCELLABLE = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APP
 def is_org_admin(employee_id) -> bool:
     return str(employee_id or "").strip() in ORG_ADMIN_IDS
 
+
+# ผู้ถือร่วม: ทำได้ทุกอย่างที่เจ้าของเงินสดทำในกองนั้น (เห็นใบ/รอบ อนุมัติจ่าย แนบสลิป ส่งเคลียร์ ดูเลขบัญชี)
+# วงเงิน ยอดค้าง ระดับผู้อนุมัติเคลียร์ และอีเมล ยังผูกกับ holder_employee_id คนเดียวตามเดิม
+# key = (branch_code, division_code) แบบ CLEAR_APPROVER_OVERRIDES · FE ต้องตรงกับ PETTY_CO_HOLDERS ใน menaIT lib/finance/petty-access.ts
+CO_HOLDERS = {
+    ("02", "A04"): frozenset({"690662"}),  # บัญชี สระบุรี — จัดการแทนพี่ปู 600181 (ผู้ใช้สั่ง 14/12/2026)
+}
+
+
+def co_holder_keys(employee_id) -> list:
+    eid = str(employee_id or "").strip()
+    return [k for k, ids in CO_HOLDERS.items() if eid and eid in ids]
+
+
+def is_co_holder(branch_code, division_code, employee_id) -> bool:
+    return (str(branch_code), str(division_code)) in co_holder_keys(employee_id)
+
+
+def is_fund_holder(fund, employee_id) -> bool:
+    """เจ้าของเงินสดของกอง หรือผู้ถือร่วมของกองนั้น"""
+    eid = str(employee_id or "").strip()
+    if fund is None or not eid:
+        return False
+    return eid == str(fund.holder_employee_id) or is_co_holder(fund.branch_code, fund.division_code, eid)
+
 STATUS_LABELS = {
     PENDING_HEAD: "รอหัวหน้าอนุมัติ",
     PENDING_DIV_MGR: "รอผู้จัดการฝ่ายอนุมัติ",

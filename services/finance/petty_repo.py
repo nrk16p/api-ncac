@@ -37,7 +37,12 @@ def list_funds(db: Session, holder: Optional[str] = None, active_only: bool = Tr
     if active_only:
         q = q.filter(FinPettyFund.is_active.is_(True))
     if holder:
-        q = q.filter(FinPettyFund.holder_employee_id == holder)
+        from sqlalchemy import tuple_
+        keys = L.co_holder_keys(holder)  # ผู้ถือร่วมเห็นกองที่ร่วมถือด้วย
+        cond = FinPettyFund.holder_employee_id == holder
+        if keys:
+            cond = or_(cond, tuple_(FinPettyFund.branch_code, FinPettyFund.division_code).in_(keys))
+        q = q.filter(cond)
     return q.order_by(FinPettyFund.branch_code, FinPettyFund.division_code).all()
 
 

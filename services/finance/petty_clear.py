@@ -53,8 +53,10 @@ def can_clear_fund(people: Mapping[str, Mapping], mappings: Mapping[str, Iterabl
     rule = clear_override(fund)
     if rule is None:
         return can_clear(people, mappings, fund.holder_employee_id, required, approver_id)
+    from services.finance import petty_logic as L
     eid = str(approver_id or "")
-    return eid in rule["approvers"] and eid != str(fund.holder_employee_id)
+    return eid in rule["approvers"] and eid != str(fund.holder_employee_id) and not L.is_co_holder(
+        fund.branch_code, fund.division_code, eid)
 
 
 def clear_notify_fund(people: Mapping[str, Mapping], mappings: Mapping[str, Iterable[int]], fund,

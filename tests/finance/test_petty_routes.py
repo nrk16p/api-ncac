@@ -1128,3 +1128,33 @@ class TestClaimHistoryHasWhoDidWhat:
         claim = repo.create_claim(db_session, claim_payload_for(fund), weigh_items[:1], actor="55555")
         row = R.get_claim(claim.form_id, db=db_session)["logs"][0]
         assert set(row) == {"action", "actor", "actor_name", "at", "remark"}
+
+
+class TestCoHolder:
+    """ผู้ถือร่วม (L.CO_HOLDERS) จัดการกองได้เหมือนเจ้าของเงินสด (ผู้ใช้สั่ง 14/12/2026 690662 = 600181)"""
+
+    @pytest.fixture(autouse=True)
+    def co_holder(self, monkeypatch):
+        monkeypatch.setattr(L, "CO_HOLDERS", {("03", "B02"): frozenset({"77777"})})
+
+    def test_sees_the_fund_as_holder(self, db_session, fund):
+        assert [f["id"] for f in R.list_funds(holder="77777", db=db_session)] == [fund.id]
+        assert R.list_funds(holder="88888", db=db_session) == []
+
+    def test_sees_the_fund_claims(self, db_session, claim):
+        out = R.list_claims(holder="77777", limit=50, offset=0, db=db_session)
+        assert [c["form_id"] for c in out["items"]] == [claim.form_id]
+
+    def test_may_approve_and_send_a_round(self, db_session, claim, line):
+        out = R.approve_claim(claim.form_id,
+                              ApproveIn(employee_id="77777", attachments=FULL, transfer_date="2026-09-25",
+                                        dup_override_reason="ชั่ง 2 เที่ยว"), db_session)
+        assert out["status"] == "APPROVED"
+        R.set_claim_dd(claim.form_id, DdIn(employee_id="77777", dd_no="LBDD26090931"), db_session)
+        assert R.create_round(_round_in(claim, employee_id="77777"), db_session)["status"] == "CLEAR_PENDING"
+
+    def test_other_funds_stay_closed(self, db_session, claim, monkeypatch):
+        monkeypatch.setattr(L, "CO_HOLDERS", {("02", "A04"): frozenset({"77777"})})
+        with pytest.raises(HTTPException) as exc:
+            R.approve_claim(claim.form_id, ApproveIn(employee_id="77777", attachments=FULL), db_session)
+        assert exc.value.status_code == 403
