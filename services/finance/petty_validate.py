@@ -100,15 +100,24 @@ def _dedupe(rows: list[dict]) -> list[dict]:
     return out
 
 
-def missing_item_fields(items: list[Mapping], spec: Mapping) -> list[dict]:
-    """ช่องบังคับของรายการที่ยังว่าง — ใช้ทั้งตอนเปิดใบ/แก้ใบ และซ้ำอีกครั้งในด่านอนุมัติ"""
+def field_applies(field: Mapping, item: Mapping) -> bool:
+    """spec `when`: ช่องมีเฉพาะแถวที่ค่าช่อง key ไม่อยู่ใน not_in (ประเภทรถ เมื่อผู้ใช้ไม่ใช่พนักงาน 14/12/2026)"""
+    when = field.get("when")
+    if not when:
+        return True
+    return str(_item_value(item, when["key"]) or "").strip() not in (when.get("not_in") or [])
+
+
+def missing_item_fields(items: list[Mapping], spec: Mapping, at_approve: bool = False) -> list[dict]:
+    """ช่องบังคับของรายการที่ยังว่าง — ใช้ทั้งตอนเปิดใบ/แก้ใบ และซ้ำอีกครั้งในด่านอนุมัติ
+    ช่อง new_claims_only ไม่เช็กที่ด่านอนุมัติ ใบที่เปิดก่อนเพิ่มช่องจึงอนุมัติต่อได้"""
     missing: list[dict] = []
     for field in spec.get("item_fields", []) or []:
-        if not field.get("required"):
+        if not field.get("required") or (at_approve and field.get("new_claims_only")):
             continue
         key = field["key"]
         for index, item in enumerate(items, start=1):
-            if not _item_filled(item, key):
+            if field_applies(field, item) and not _item_filled(item, key):
                 missing.append({"kind": "item_field", "key": key, "line_no": index,
                                 "label": f"{field.get('label', key)} (แถวที่ {index})"})
     return missing
@@ -144,7 +153,7 @@ def validate_claim(claim: Mapping, items: list[Mapping], spec: Mapping, stage: s
                 missing.append({"kind": "attachment", "key": att["key"],
                                 "label": att.get("label", att["key"])})
         # ช่องบังคับของรายการ
-        missing.extend(missing_item_fields(items, spec))
+        missing.extend(missing_item_fields(items, spec, at_approve=True))
 
     # กฎเฉพาะของประเภท
     for rule in spec.get("rules", []) or []:

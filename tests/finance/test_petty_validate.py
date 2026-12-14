@@ -378,3 +378,22 @@ class TestCashPaymentSkipsTheTransferSlip:
         claim = {**CLAIM, "detail": {"payment_method": "เงินสด"}}
         out = V.validate_claim(claim, [ITEM], self.SPEC, V.STAGE_APPROVE, {})
         assert [m["key"] for m in out["missing"]] == ["weigh_slip"]
+
+
+# ประเภทรถ (ค่าเดินทาง) บังคับเฉพาะผู้ใช้ที่ไม่ใช่พนักงาน · ด่านอนุมัติไม่ตีใบเก่า (14/12/2026)
+_TRUCK_CLASS_SPEC = {"item_fields": [{
+    "key": "truck_class", "label": "ประเภทรถ", "type": "select", "required": True, "new_claims_only": True,
+    "when": {"key": "driver_role", "not_in": ["", "พนักงาน"]}}]}
+
+
+def test_truck_class_required_only_for_non_employee():
+    from services.finance.petty_validate import missing_item_fields
+    items = [{"driver_role": "พจส."}, {"driver_role": "พนักงาน"}, {"driver_role": None},
+             {"driver_role": "ซีเนียร์", "extra": {"truck_class": "Trailer"}}]
+    missing = missing_item_fields(items, _TRUCK_CLASS_SPEC)
+    assert [m["line_no"] for m in missing] == [1]
+
+
+def test_truck_class_not_checked_at_approve():
+    from services.finance.petty_validate import missing_item_fields
+    assert missing_item_fields([{"driver_role": "พจส."}], _TRUCK_CLASS_SPEC, at_approve=True) == []
