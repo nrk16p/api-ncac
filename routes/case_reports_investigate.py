@@ -2,43 +2,18 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from database import get_db
 import models, schemas
+from services.nc_case_closing import auto_close_nc_case
 
 router = APIRouter(
     prefix="/case-report-investigate",
     tags=["Case Report Investigate"]
 )
 
-# ======================================================
-# HELPER: Check if Investigation is complete
-# ======================================================
-def investigation_is_complete(record):
-
-    # required parent fields (must NOT be empty)
-    required_parent = [
-        record.root_cause_analysis,
-        record.claim_type,
-        record.insurance_claim,
-        record.product_resellable,
-        record.remaining_damage_cost,
-        record.driver_cost,
-        record.company_cost,
-    ]
-
-    for f in required_parent:
-        if f is None or (isinstance(f, str) and f.strip() == ""):
-            return False
-
-    # required child fields
-    for item in record.corrective_actions:
-        if not item.corrective_action or item.corrective_action.strip() == "":
-            return False
-        if not item.pic_contract or item.pic_contract.strip() == "":
-            return False
-        if not item.plan_date:
-            return False
-        # action_completed_date can be NULL → allowed
-
-    return True
+def _auto_close(db: Session, document_no: str):
+    # FE ส่ง casestatus มาด้วยแต่ schema ไม่รับ — ตัดสินปิดเคสที่ backend แทน (services/nc_case_closing.py)
+    case_report = db.query(models.CaseReport).filter_by(document_no=document_no).first()
+    if auto_close_nc_case(db, case_report):
+        db.commit()
 
 
 # ======================================================
@@ -83,14 +58,7 @@ def create_or_update_investigation(
         db.commit()
         db.refresh(record)
 
-        # Auto update CaseReport.casestatus
-        if investigation_is_complete(record):
-            case_report = db.query(models.CaseReport).filter_by(
-                document_no=document_no
-            ).first()
-            if case_report:
-                case_report.casestatus = "Completed Investigate"
-                db.commit()
+        _auto_close(db, document_no)
 
         return record
 
@@ -117,14 +85,7 @@ def create_or_update_investigation(
     db.commit()
     db.refresh(new_record)
 
-    # Auto update CaseReport.casestatus
-    if investigation_is_complete(new_record):
-        case_report = db.query(models.CaseReport).filter_by(
-            document_no=document_no
-        ).first()
-        if case_report:
-            case_report.casestatus = "Completed Investigate"
-            db.commit()
+    _auto_close(db, document_no)
 
     return new_record
 
@@ -202,13 +163,6 @@ def update_investigation(
     db.commit()
     db.refresh(record)
 
-    # auto update status
-    if investigation_is_complete(record):
-        case_report = db.query(models.CaseReport).filter_by(
-            document_no=document_no
-        ).first()
-        if case_report:
-            case_report.casestatus = "Completed Investigate"
-            db.commit()
+    _auto_close(db, document_no)
 
     return record

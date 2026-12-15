@@ -17,6 +17,8 @@ from models import (
     Vehicle,
 )   # 👈 ADDED IMPORT
 
+from services.nc_case_closing import auto_close_nc_case
+
 router = APIRouter(prefix="/case_reports", tags=["Case Reports"])
 
 # ============================================================
@@ -430,5 +432,10 @@ def update_case_report(document_no: str, payload: CaseReportSchema, db: Session 
         upsert_docs(db, report.case_id, [d.dict() for d in payload.docs])
 
     db.commit()
-    return {"message": "Case report updated", "document_no": document_no, "priority": report.priority}
+
+    # กรอกมูลค่าความเสียหายจริงเป็นขั้นสุดท้ายก็ปิดเคสได้เลย
+    if auto_close_nc_case(db, report):
+        db.commit()
+
+    return {"message": "Case report updated", "document_no": document_no, "priority": report.priority, "casestatus": report.casestatus}
 
