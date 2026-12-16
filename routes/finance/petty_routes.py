@@ -438,6 +438,7 @@ def get_claim(form_id: str, employee_id: Optional[str] = None, db: Session = Dep
                                     or (claim.status in L.EXEC_STATUSES and _may_exec_approve(db, claim, employee_id)))
         body["can_team_view"] = _is_team_viewer(db, claim, employee_id)
         body["can_dept_view"] = _is_dept_viewer(db, claim, employee_id)
+        body["can_dept_fix"] = claim.status in L.DEPT_FIXABLE and _is_dept_viewer(db, claim, employee_id)
         body["can_org_cancel"] = L.is_org_admin(employee_id) and claim.status in L.ORG_CANCELLABLE
     return body
 
@@ -454,6 +455,12 @@ def _is_dept_viewer(db: Session, claim, employee_id: str) -> bool:
     """คนแผนกเดียวกับผู้ขอเบิก ดูใบได้ทุกสถานะ ดูอย่างเดียว (BFF ใช้ตัดสินสิทธิ์ดูใบและไฟล์)"""
     people, _ = repo.line_context(db, fresh=False)
     return claim.created_by in _dept_peers(people, employee_id)
+
+
+def _may_fix(db: Session, claim, employee_id: str) -> bool:
+    """ใบตีกลับ/บัญชีส่งกลับ: ผู้เปิดใบ หรือคนแผนกเดียวกับผู้เปิดใบ แก้และส่งแทนกันได้ (ผู้ใช้สั่ง 16/12/2026)
+    ใบยังเป็นของผู้เปิดใบ (สายอนุมัติ/วงเงินคิดจากผู้เปิด) · log บันทึกคนที่แก้จริง"""
+    return claim.created_by == employee_id or (claim.status in L.DEPT_FIXABLE and _is_dept_viewer(db, claim, employee_id))
 
 
 def _is_team_viewer(db: Session, claim, employee_id: str) -> bool:
@@ -737,8 +744,8 @@ def head_approve_claim(form_id: str, payload: HeadApproveIn, db: Session = Depen
 @router.put("/claims/{form_id}")
 def update_claim(form_id: str, payload: ClaimIn, db: Session = Depends(get_db), background: BackgroundTasks = None):
     claim = _claim_or_404(db, form_id)
-    if claim.created_by != payload.created_by:
-        raise HTTPException(status_code=403, detail="แก้ได้เฉพาะใบที่ตัวเองเปิด")
+    if not _may_fix(db, claim, payload.created_by):
+        raise HTTPException(status_code=403, detail="แก้ได้เฉพาะใบที่ตัวเองเปิด หรือใบตีกลับของคนแผนกเดียวกัน")
     body = payload.model_dump(exclude={"created_by", "fund_id", "expense_type", "fund_override"})
     items = body.pop("items")
     if body.get("cost_center") is None:
@@ -868,11 +875,11 @@ def cancel_claim(form_id: str, payload: CancelIn, db: Session = Depends(get_db))
 @router.post("/claims/{form_id}/dd")
 def set_claim_dd(form_id: str, payload: DdIn, db: Session = Depends(get_db)):
     """เจ้าของเงินสดใส่เลข DD ระหว่างรอส่งเคลียร์ — ด่านตอนรวมรอบบังคับ DD เมื่อยอดถึงเกณฑ์ของประเภท
-    ใบที่บัญชีส่งกลับ: ผู้เปิดใบแก้เลข DD เองได้ แล้วส่งกลับบัญชี (ผู้ใช้สั่ง 16/12/2026)"""
+    ใบที่บัญชีส่งกลับ: ผู้เปิดใบ หรือคนแผนกเดียวกัน แก้เลข DD ได้ แล้วส่งกลับบัญชี (ผู้ใช้สั่ง 16/12/2026)"""
     claim = _claim_or_404(db, form_id)
     if claim.status == L.SENT_BACK:
-        if claim.created_by != payload.employee_id:
-            raise HTTPException(status_code=403, detail="ใบที่บัญชีส่งกลับ แก้เลข DD ได้เฉพาะผู้เปิดใบ")
+        if not _may_fix(db, claim, payload.employee_id):
+            raise HTTPException(status_code=403, detail="ใบที่บัญชีส่งกลับ แก้เลข DD ได้เฉพาะผู้เปิดใบหรือคนแผนกเดียวกัน")
     else:
         _require_holder(db, claim, payload.employee_id)
     try:

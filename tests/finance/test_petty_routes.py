@@ -7,7 +7,7 @@ from routes.finance import petty_routes as R
 from services.finance import petty_logic as L
 from services.finance import petty_repo as repo
 from schemas.finance_petty_schema import (
-    ApproveIn, DdIn, DocNumbersIn, PayIn, ReviewIn, RoundActionIn, RoundIn, RoundRejectIn, VoucherIn, WhtIn,
+    ApproveIn, CancelIn, ClaimIn, DdIn, DocNumbersIn, PayIn, ReviewIn, RoundActionIn, RoundIn, RoundRejectIn, VoucherIn, WhtIn,
 )
 
 pytestmark = pytest.mark.usefixtures("head_approved_claims")  # เริ่มที่ขั้นเจ้าของเงินสด (flow v3)
@@ -971,6 +971,59 @@ class TestDdOnSentBack:
     def test_creator_still_cannot_set_dd_while_claim_is_with_approvers(self, db_session, claim):
         with pytest.raises(HTTPException) as exc:
             R.set_claim_dd(claim.form_id, DdIn(employee_id="55555", dd_no="LBDD1"), db_session)
+        assert exc.value.status_code == 403
+
+
+class TestDeptCanFixReturned:
+    """ผู้ใช้สั่ง 16/12/2026: ใบตีกลับ/บัญชีส่งกลับ คนแผนกเดียวกับผู้เปิดใบแก้และส่งแทนกันได้ · แผนกอื่นไม่ได้ · ยกเลิกยังเป็นของผู้เปิด"""
+
+    @pytest.fixture
+    def dept(self, monkeypatch):
+        people = {p["employee_id"]: p for p in (
+            _person("55555", 1, 2), _person("55556", 2, 2), _person("77777", 3, 2, dept=99),
+        )}
+        monkeypatch.setattr(repo, "line_context", lambda db, fresh=True: (people, {}))
+        return people
+
+    def _set(self, db_session, claim, status):
+        claim.status = status
+        db_session.commit()
+        return claim
+
+    def test_a_dept_peer_can_fix_dd_on_a_sent_back_claim(self, db_session, claim, dept):
+        self._set(db_session, claim, L.SENT_BACK)
+        R.set_claim_dd(claim.form_id, DdIn(employee_id="55556", dd_no="LBDD26120339"), db_session)
+        db_session.refresh(claim)
+        assert claim.dd_no == "LBDD26120339" and claim.created_by == "55555"
+
+    def test_another_dept_cannot_fix_dd(self, db_session, claim, dept):
+        self._set(db_session, claim, L.SENT_BACK)
+        with pytest.raises(HTTPException) as exc:
+            R.set_claim_dd(claim.form_id, DdIn(employee_id="77777", dd_no="LBDD1"), db_session)
+        assert exc.value.status_code == 403
+
+    def test_a_dept_peer_sends_a_sent_back_claim_back_to_accounting(self, db_session, claim, dept,
+                                                                    claim_payload, weigh_items):
+        self._set(db_session, claim, L.SENT_BACK)
+        out = R.update_claim(claim.form_id, ClaimIn(**claim_payload(created_by="55556"), items=weigh_items), db_session)
+        assert out["status"] == L.AWAITING_REVIEW and out["created_by"] == "55555"
+        assert repo.claim_logs(db_session, claim.id)[-1].action_by == "55556"
+
+    def test_a_dept_peer_cannot_edit_a_claim_still_with_approvers(self, db_session, claim, dept,
+                                                                  claim_payload, weigh_items):
+        with pytest.raises(HTTPException) as exc:
+            R.update_claim(claim.form_id, ClaimIn(**claim_payload(created_by="55556"), items=weigh_items), db_session)
+        assert exc.value.status_code == 403
+
+    def test_the_detail_tells_the_peer_they_can_fix(self, db_session, claim, dept):
+        self._set(db_session, claim, L.RETURNED)
+        assert R.get_claim(claim.form_id, employee_id="55556", db=db_session)["can_dept_fix"] is True
+        assert R.get_claim(claim.form_id, employee_id="77777", db=db_session)["can_dept_fix"] is False
+
+    def test_a_dept_peer_still_cannot_cancel(self, db_session, claim, dept):
+        self._set(db_session, claim, L.RETURNED)
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(claim.form_id, CancelIn(employee_id="55556", reason="ไม่เบิก"), db_session)
         assert exc.value.status_code == 403
 
 

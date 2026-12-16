@@ -47,6 +47,8 @@ NOT_HEAD_PASSED = (PENDING_HEAD, *EXEC_STATUSES)
 ORG_ADMIN_IDS = frozenset({"680043", "680103", "670108"})
 # ยังไม่จ่ายเงิน = ยกเลิกได้ไม่กระทบยอดเงินสด · อนุมัติจ่ายแล้วต้องเคลียร์ตามรอบ ยกเลิกไม่ได้
 ORG_CANCELLABLE = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, RETURNED)
+# ใบตีกลับ/บัญชีส่งกลับ คนแผนกเดียวกับผู้เปิดใบแก้และส่งแทนกันได้ (ผู้ใช้สั่ง 16/12/2026) · ยกเลิกยังเป็นของผู้เปิดใบ
+DEPT_FIXABLE = (RETURNED, SENT_BACK)
 
 
 def is_org_admin(employee_id) -> bool:
