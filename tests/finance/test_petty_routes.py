@@ -948,6 +948,32 @@ class TestReviewGate:
         assert exc.value.status_code == 422
 
 
+class TestDdOnSentBack:
+    """ผู้ใช้สั่ง 16/12/2026: บัญชีส่งกลับแล้ว ผู้เปิดใบแก้เลข DD เองได้ — คนอื่นแก้ไม่ได้ ใบสถานะอื่นยังเป็นของเจ้าของเงินสด"""
+
+    def _sent_back(self, db_session, claim):
+        claim.status = L.SENT_BACK
+        db_session.commit()
+        return claim
+
+    def test_creator_can_fix_dd_after_accounting_sends_back(self, db_session, claim):
+        self._sent_back(db_session, claim)
+        R.set_claim_dd(claim.form_id, DdIn(employee_id="55555", dd_no="LBDD26090931"), db_session)
+        db_session.refresh(claim)
+        assert claim.dd_no == "LBDD26090931" and claim.status == L.SENT_BACK
+
+    def test_someone_else_cannot_fix_dd_on_a_sent_back_claim(self, db_session, claim):
+        self._sent_back(db_session, claim)
+        with pytest.raises(HTTPException) as exc:
+            R.set_claim_dd(claim.form_id, DdIn(employee_id="12345", dd_no="LBDD1"), db_session)
+        assert exc.value.status_code == 403
+
+    def test_creator_still_cannot_set_dd_while_claim_is_with_approvers(self, db_session, claim):
+        with pytest.raises(HTTPException) as exc:
+            R.set_claim_dd(claim.form_id, DdIn(employee_id="55555", dd_no="LBDD1"), db_session)
+        assert exc.value.status_code == 403
+
+
 class TestTheNumberIsTheOnlyNumber:
     def test_the_detail_response_has_no_project_code(self, db_session, claim):
         body = R.get_claim(claim.form_id, db=db_session)

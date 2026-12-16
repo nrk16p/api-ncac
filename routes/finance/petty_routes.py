@@ -867,9 +867,14 @@ def cancel_claim(form_id: str, payload: CancelIn, db: Session = Depends(get_db))
 
 @router.post("/claims/{form_id}/dd")
 def set_claim_dd(form_id: str, payload: DdIn, db: Session = Depends(get_db)):
-    """เจ้าของเงินสดใส่เลข DD ระหว่างรอส่งเคลียร์ — ด่านตอนรวมรอบบังคับ DD เมื่อยอดถึงเกณฑ์ของประเภท"""
+    """เจ้าของเงินสดใส่เลข DD ระหว่างรอส่งเคลียร์ — ด่านตอนรวมรอบบังคับ DD เมื่อยอดถึงเกณฑ์ของประเภท
+    ใบที่บัญชีส่งกลับ: ผู้เปิดใบแก้เลข DD เองได้ แล้วส่งกลับบัญชี (ผู้ใช้สั่ง 16/12/2026)"""
     claim = _claim_or_404(db, form_id)
-    _require_holder(db, claim, payload.employee_id)
+    if claim.status == L.SENT_BACK:
+        if claim.created_by != payload.employee_id:
+            raise HTTPException(status_code=403, detail="ใบที่บัญชีส่งกลับ แก้เลข DD ได้เฉพาะผู้เปิดใบ")
+    else:
+        _require_holder(db, claim, payload.employee_id)
     try:
         out = repo.set_dd(db, claim, payload.dd_no.strip(), payload.employee_id)
     except L.PettyRuleError as exc:

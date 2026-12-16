@@ -658,10 +658,11 @@ def round_doc_edits(db: Session, batch_id: int) -> list[FinPettyLog]:
 
 
 def set_dd(db: Session, claim: FinPettyClaim, dd_no: str, actor: str) -> FinPettyClaim:
-    """เจ้าของเงินสดใส่เลข DD ก่อนรวมเป็นรอบ (ด่านส่งบัญชีบังคับ DD เมื่อยอดถึงเกณฑ์)"""
-    if claim.status != L.APPROVED:
+    """เจ้าของเงินสดใส่เลข DD ก่อนรวมเป็นรอบ (ด่านส่งบัญชีบังคับ DD เมื่อยอดถึงเกณฑ์)
+    · ใบที่บัญชีส่งกลับ ผู้เปิดใบแก้ได้ (route เช็กว่าใครแก้)"""
+    if claim.status not in (L.APPROVED, L.SENT_BACK):
         raise L.PettyRuleError(
-            f"ใส่เลข DD ได้เฉพาะใบที่อนุมัติจ่ายแล้วและยังไม่ส่งเคลียร์ ใบนี้สถานะ "
+            f"ใส่เลข DD ได้เฉพาะใบที่อนุมัติจ่ายแล้วและยังไม่ส่งเคลียร์ หรือใบที่บัญชีส่งกลับ ใบนี้สถานะ "
             f"{L.STATUS_LABELS.get(claim.status, claim.status)}", 409)
     before = claim.dd_no
     claim.dd_no = dd_no
