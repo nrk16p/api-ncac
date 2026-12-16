@@ -193,6 +193,25 @@ def _soft_message(keys: list[str], days: int) -> str:
     return f"{who}มีรายการใน {days} วันที่ผ่านมา"
 
 
+_SAME_ROW_FIELDS = ("event_date", "ref_no", "truck_code", "truck_plate", "tire_position", "remark",
+                    "qty", "rate", "amount", "driver_name", "driver_role", "extra")
+
+
+def _same_row_key(item: Mapping) -> tuple:
+    def norm(value):
+        if isinstance(value, str):
+            return " ".join(value.split()).lower()
+        if isinstance(value, Mapping):
+            return repr(sorted(value.items()))
+        if value is not None and not isinstance(value, (date, bool)):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                pass
+        return value
+    return tuple(norm(item.get(field)) for field in _SAME_ROW_FIELDS)
+
+
 def split_duplicates(items: Iterable[Mapping], prior: Iterable[Mapping], spec: Mapping) -> dict:
     """เทียบรายการในใบนี้กับใบอื่น *และกับกันเอง* — ของจริงมีรถซ้ำในใบเดียวมาแล้ว"""
     cfg = spec.get("duplicate_check") or {}
@@ -206,14 +225,26 @@ def split_duplicates(items: Iterable[Mapping], prior: Iterable[Mapping], spec: M
     soft: list[dict] = []
     others = list(prior)
     pool = list(others)
+    seen_rows: dict[tuple, int] = {}
 
     for index, item in enumerate(items, start=1):
         key = L.hard_dup_key(item, hard_keys)
         matched_hard = None
         if key is not None:
-            # เลขบิล + จ่ายให้ เทียบกับใบอื่นเท่านั้น — บิลใบเดียวมีหลายรายการ กรอกหลายแถวในใบเดียวได้
-            candidates = others if by_payee else pool
-            matched_hard = next((o for o in candidates if L.hard_dup_key(o, hard_keys) == key), None)
+            # เลขบิลเทียบกับใบอื่นเท่านั้น — บิลใบเดียวมีหลายรายการ (ปะยาง + ยางใน) กรอกหลายแถวในใบเดียวได้ (16/12/2026)
+            matched_hard = next((o for o in others if L.hard_dup_key(o, hard_keys) == key), None)
+            if matched_hard is None and not by_payee:
+                # ในใบเดียวกัน บล็อกเฉพาะแถวที่เหมือนกันทุกช่อง (กรอกเบิ้ล)
+                row_key = _same_row_key(item)
+                if row_key in seen_rows:
+                    hard.append({"line_no": index, "form_id": None, "ref_no": item.get("ref_no"),
+                                 "truck_code": item.get("truck_code"),
+                                 "event_date": str(item.get("event_date") or ""),
+                                 "payee_name": None, "amount": None,
+                                 "message": f"แถวนี้ซ้ำกับแถวที่ {seen_rows[row_key]} ในใบนี้ทุกช่อง"})
+                    pool.append(dict(item, form_id=item.get("form_id")))
+                    continue
+                seen_rows[row_key] = index
         if matched_hard is not None:
             if by_payee:
                 message = "เลขที่บิลนี้ของผู้รับเงินรายนี้เบิกไปแล้ว"
@@ -229,9 +260,11 @@ def split_duplicates(items: Iterable[Mapping], prior: Iterable[Mapping], spec: M
         elif (mine := _soft_key(item, keys)) is not None:
             # ด่านอ่อนที่เทียบด้วยคน (ค่าเดินทาง) ดูเฉพาะใบอื่น — ค่าโดยสารกับค่าทางด่วนในใบเดียวคือคนเดียววันเดียว
             soft_pool = pool if soft_within else others
-            for other in soft_pool:
+            for pos, other in enumerate(soft_pool):
                 if _soft_key(other, keys) != mine:
                     continue
+                if pos >= len(others) and key is not None and L.hard_dup_key(other, hard_keys) == key:
+                    continue  # แถวบิลเดียวกันในใบนี้ = งานเดียวกัน ไม่ใช่รถคันเดิมเบิกซ้ำ
                 here, there = item.get("event_date"), other.get("event_date")
                 if here and there and abs((here - there).days) <= soft_days:
                     soft.append({"line_no": index, "form_id": other.get("form_id"),

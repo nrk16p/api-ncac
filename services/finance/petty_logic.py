@@ -433,11 +433,22 @@ def hard_keys_by_payee(keys) -> bool:
     return "payee_name" in (keys or [])
 
 
+_PLACEHOLDER_REFS = {"na", "n/a", "none", "ใบแทน"}
+
+
+def is_placeholder_ref(ref: str) -> bool:
+    """เลขที่บิลที่ไม่ใช่เลขจริง ("-", "ไม่มี", "ไม่มีเลขที่บิล", "ใบแทน") — ไม่ใช้เป็นคีย์ซ้ำเข้ม (ผู้ใช้สั่ง 16/12/2026)"""
+    text = " ".join(str(ref or "").split()).lower()
+    if not any(ch.isalnum() for ch in text):
+        return True
+    return text.startswith("ไม่มี") or text in _PLACEHOLDER_REFS
+
+
 def hard_dup_key(item: Mapping, keys=None) -> tuple[str, ...] | None:
     """คีย์ด่านซ้ำเข้ม: เลขที่บัตรชั่ง + เบอร์รถ + ทะเบียนรถ · ไม่มีเลขบัตร = ไม่มีคีย์ (ใช้ด่านอ่อนแทน)
     ประเภทที่ spec ใช้ payee_name: เลขที่บิล + ชื่อผู้รับเงิน (ช่องว่าง/ตัวพิมพ์ไม่นับ)"""
     ref = (item.get("ref_no") or "").strip()
-    if not ref:
+    if not ref or is_placeholder_ref(ref):
         return None
     if hard_keys_by_payee(keys):
         return (ref, " ".join(str(item.get("payee_name") or "").split()).lower())

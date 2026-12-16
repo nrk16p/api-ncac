@@ -101,6 +101,27 @@ class TestDuplicates:
         out = V.split_duplicates(rows, [], WEIGH_SPEC)
         assert len(out["hard"]) == 1 and out["hard"][0]["form_id"] is None
 
+    def test_one_bill_split_into_different_rows_in_one_claim_is_fine(self):
+        # LB-B02-2612-020: บิล 13/72313 รถ ME040 ปะยาง 300 + ขายยางใน 400
+        rows = [dict(ITEM, remark="ปะยางสตรีมใหญ่", rate=300), dict(ITEM, remark="ขายยางใน", rate=400)]
+        out = V.split_duplicates(rows, [], WEIGH_SPEC)
+        assert out["hard"] == [] and out["soft"] == []
+
+    def test_identical_rows_in_one_claim_name_the_first_row(self):
+        out = V.split_duplicates([ITEM, dict(ITEM)], [], WEIGH_SPEC)
+        assert [h["line_no"] for h in out["hard"]] == [2]
+        assert "แถวที่ 1" in out["hard"][0]["message"]
+
+    def test_placeholder_bill_numbers_are_not_hard_keys(self):
+        for ref in ("-", "--", "ไม่มี", "ไม่มีเลขที่บิล", "ใบแทน"):
+            prior = [dict(ITEM, ref_no=ref, form_id="X")]
+            assert V.split_duplicates([dict(ITEM, ref_no=ref)], prior, WEIGH_SPEC)["hard"] == [], ref
+
+    def test_same_bill_in_another_claim_is_still_hard(self):
+        prior = [dict(ITEM, remark="อย่างอื่น", form_id="X")]
+        rows = [dict(ITEM, remark="ปะยาง"), dict(ITEM, remark="ยางใน")]
+        assert [h["line_no"] for h in V.split_duplicates(rows, prior, WEIGH_SPEC)["hard"]] == [1, 2]
+
     def test_the_real_1093_case_different_tickets_is_only_soft(self):
         rows = [dict(ITEM, truck_code="1093", truck_plate="71-1093", ref_no="000120"),
                 dict(ITEM, truck_code="1093", truck_plate="71-1093", ref_no="000121")]
