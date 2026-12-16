@@ -250,3 +250,36 @@ class TestDecide:
         logs = [log(1, 1, "APPROVED", PEOPLE["L4"]["id"])]
         d = A.decide(ev("15000"), PEOPLE, MAP, "R", "L5", 2, logs)
         assert (d["step"], d["total_steps"], d["allowed"], d["outcome"]) == (1, 1, True, "approved")
+
+
+class TestDepartmentLevelFloor:
+    """แผนกค่าจ้างและสวัสดิการ (7) ผู้เบิกระดับ 1–3 ทุกขั้นต้องระดับ 5 ขึ้นไป (ผู้ใช้สั่ง 16/12/2026)"""
+
+    @staticmethod
+    def plan(level, amount, dept=7):
+        requester = person("660367", 90, level, dept)
+        return levels(A.plan_steps(level, A.pick_tier(TIERS, amount), TIERS, A.level_floor(requester)))
+
+    @pytest.mark.parametrize("level,amount,expected", [
+        (3, "1500", [5]),          # เดิม [4] → ผจก. แทนผู้ช่วยผู้จัดการ
+        (3, "5000", [5]),
+        (3, "20000", [5]),
+        (3, "100000", [5, 8]),
+        (1, "1500", [5]),          # เดิม [2]
+        (2, "60000", [5, 8]),      # เดิม [3, 5, 8]
+    ])
+    def test_floor(self, level, amount, expected):
+        assert self.plan(level, amount) == expected
+
+    def test_level_4_and_other_departments_unchanged(self):
+        assert self.plan(4, "1500") == [5]
+        assert self.plan(4, "60000") == [5, 8]
+        assert self.plan(3, "1500", dept=8) == [4]
+
+    def test_evaluate_emails_manager_not_assistant(self):
+        people = {p["employee_id"]: p for p in [
+            person("660367", 90, 3, 7), person("550067", 41, 4, 7), person("690309", 213, 5, 7)]}
+        info = A.evaluate(TIERS, people, {}, "660367", "1500")
+        assert levels(info["steps"]) == [5]
+        direct = A.direct_approvers(people.values(), people["660367"], 5, {})
+        assert [p["employee_id"] for p in direct] == ["690309"]

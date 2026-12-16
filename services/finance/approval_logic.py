@@ -33,6 +33,10 @@ TOP_LEVEL_DIVISIONS = {
 }
 # ไม่ใช่ผู้อนุมัติงานการเงิน แม้ระดับตำแหน่งถึง (ผู้ใช้สั่ง 18/11/2026: 660239 คณะกรรมการ เอาออก)
 EXCLUDED_APPROVERS = frozenset({"660239"})
+# ระดับขั้นต่ำของผู้อนุมัติตามแผนกของผู้เบิก (ผู้ใช้สั่ง 16/12/2026): แผนกค่าจ้างและสวัสดิการ (7) ผู้เบิกระดับ 1–3
+# ทุกขั้นต้องระดับ 5 ขึ้นไป ใบยอดเล็กจึงไปหา ผจก. (690309) แทนผู้ช่วยผู้จัดการระดับ 4 (550067)
+# {department_id: (ระดับผู้เบิกสูงสุดที่ใช้กฎนี้, ระดับผู้อนุมัติขั้นต่ำ)}
+DEPARTMENT_LEVEL_FLOOR = {7: (3, 5)}
 TAB_MINE = "mine"
 TAB_DELEGABLE = "delegable"
 
@@ -89,18 +93,33 @@ def leader_label(level: int, approver_label) -> str:
     return f"หัวหน้าระดับ {level} ขึ้นไป ({approver_label})"
 
 
-def plan_steps(requester_level: Optional[int], tier: Mapping, tiers: Iterable[Mapping]) -> list:
+def level_floor(requester: Optional[Mapping]) -> Optional[int]:
+    """ระดับผู้อนุมัติขั้นต่ำของใบนี้ตาม DEPARTMENT_LEVEL_FLOOR (None = ไม่มีกฎ)"""
+    if requester is None or requester.get("level") is None:
+        return None
+    rule = DEPARTMENT_LEVEL_FLOOR.get(requester.get("department_id"))
+    if rule is None or requester["level"] > rule[0]:
+        return None
+    return rule[1]
+
+
+def plan_steps(requester_level: Optional[int], tier: Mapping, tiers: Iterable[Mapping],
+               floor: Optional[int] = None) -> list:
     """ไล่ทุกขั้นตามชั้น TOA (ผู้ใช้สั่ง 26/10/2026 "ทุกขั้นตามขั้น TOA" แทนขั้นเดียวของ 21/10/2026)
 
     ขั้นสุดท้าย = ระดับ TOA ของยอดนั้น แต่ต้องสูงกว่าผู้เบิกอย่างน้อยหนึ่งระดับ (เพดาน ORG_WIDE_LEVEL)
     ขั้นก่อนหน้า = ทุกชั้น TOA ใน `tiers` ที่สูงกว่าระดับผู้เบิกและต่ำกว่าขั้นสุดท้าย เรียงจากต่ำไปสูง
     เช่น ผู้เบิกระดับ 2 ขอ 60,000 → ระดับ 3 → 5 → 8 · ระดับ 3 ขอ 15,000 → ระดับ 5 ขั้นเดียว
     ใช้ทั้งตอนขอเบิกและตอนอนุมัติเคลียร์ คนระดับสูงกว่ากดแทนได้และข้ามขั้นที่ระดับตัวเองถึง
+    `floor` (DEPARTMENT_LEVEL_FLOOR) = ทุกขั้นต้องถึงระดับนี้ ขั้นที่ต่ำกว่าตัดทิ้ง ขั้นสุดท้ายยกขึ้นถ้าต่ำกว่า
     """
     final = required_level(tier["min_level"], requester_level)
+    if floor is not None:
+        final = min(max(final, floor), ORG_WIDE_LEVEL)
+    lowest = max(requester_level, floor - 1) if floor is not None else requester_level
     by_level = {}
     for t in sorted(tiers, key=lambda t: t["sort_order"]):
-        if requester_level < t["min_level"] < final:
+        if lowest < t["min_level"] < final:
             by_level.setdefault(t["min_level"], t)
     steps = [{"step": i, "required_level": level, "label": leader_label(level, by_level[level]["approver_label"])}
              for i, level in enumerate(sorted(by_level), start=STEP_LEADER)]
@@ -377,7 +396,7 @@ def evaluate(tiers, people: Mapping[str, Mapping], mappings, requester_employee_
     """The whole chain. `required_level` / `direct_level` are the final step's (the TOA, as in v2)."""
     tier = pick_tier(tiers, amount)
     requester = people.get(requester_employee_id)
-    steps = plan_steps(requester.get("level") if requester else None, tier, tiers)
+    steps = plan_steps(requester.get("level") if requester else None, tier, tiers, level_floor(requester))
     required = steps[-1]["required_level"]
     direct = direct_level(people.values(), requester, required, mappings)
     if direct is None:  # the final step's approvers also qualify for step 1, so this covers every step

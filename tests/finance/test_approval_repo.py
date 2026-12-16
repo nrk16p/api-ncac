@@ -50,7 +50,7 @@ def ctx(monkeypatch):
     monkeypatch.setattr(R, "load_context", lambda db, fresh=False: CTX)
 
 
-def _two_step_plan(requester_level, tier, tiers=None):
+def _two_step_plan(requester_level, tier, tiers=None, floor=None):
     """แผนสองขั้นแบบก่อน 21/10/2026: หัวหน้าถัดไป → ผู้มีอำนาจตาม TOA (ผู้เบิกระดับ 8+ ขั้นเดียว)"""
     final = A.required_level(tier["min_level"], requester_level)
     if requester_level >= 8:
