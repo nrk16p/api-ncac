@@ -17,7 +17,7 @@ PERM_OVERDUE_REMIND = "overdue_remind"   # ส่งแจ้งเตือน�
 PERM_RECEIVE = "receive"                 # รับเงินคืน/ปิดรายการ (สายการเงินรับ)
 
 # ผู้ดูแลระบบสูงสุดของงานเบิก Advance: ทุกปุ่ม รวมอนุมัติทุกขั้น (ผู้ใช้สั่ง 20/10/2026)
-SUPERADMIN_EMPLOYEE_IDS = frozenset({"670108"})  # ณรงค์กรณ์ อัจฉริยญาติ (narongkorn.a)
+SUPERADMIN_EMPLOYEE_IDS = frozenset({"670108", "680043"})  # ณรงค์กรณ์ อัจฉริยญาติ (narongkorn.a) · 680043 kittaboon.l (Bew 18/12/2026)
 
 
 def is_superadmin(employee_id) -> bool:

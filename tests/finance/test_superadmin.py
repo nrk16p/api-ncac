@@ -107,8 +107,8 @@ def test_permissions_me_gives_superadmin_every_button(monkeypatch):
 def test_permissions_me_outsider_still_gets_nothing(monkeypatch):
     from types import SimpleNamespace as NS
     from routes.finance import advance_routes as ar
-    out = ar.my_permissions("680043", _Db(NS(employee_id="680043", department_id=11)))
-    assert out == {"employee_id": "680043", "is_finance": False, "permissions": [], "finance_line": None}
+    out = ar.my_permissions("690001", _Db(NS(employee_id="690001", department_id=11)))
+    assert out == {"employee_id": "690001", "is_finance": False, "permissions": [], "finance_line": None}
 
 
 # ---- เงินสดย่อย: superadmin ของการเงินเป็นผู้ดูแลเงินสดย่อยบน prod ด้วย (ผู้ใช้สั่ง 25/11/2026) ----
