@@ -161,6 +161,7 @@ def list_advances(
     q: Optional[str] = None,
     department: Optional[str] = None,
     same_department_as: Optional[str] = None,
+    same_division_as: Optional[str] = None,
     sort: Optional[str] = Query("desc"),
     page: Optional[int] = Query(None, ge=1, le=1_000_000),
     page_size: Optional[str] = Query(str(logic.PAGE_SIZE_DEFAULT)),
@@ -173,7 +174,8 @@ def list_advances(
     except status and overdue (cost_center and department included); only `options` also ignores cost_center and
     department. Paged mode only: page < 1 or > 1,000,000, page_size outside 1..200 (or not a number), sort not
     asc|desc, or an unknown status → 422 (no clamping). `same_department_as` (paged mode) = requesters in the same
-    department_id as that employee — the requester page's ทั้งแผนก view."""
+    department_id as that employee; `same_division_as` = same division (departments.division_id) — the requester
+    page's ทั้งฝ่าย view."""
     if page is None:
         return repo.list_advances(db, status=status, overdue=overdue, employee_id=employee_id,
                                   acc_code=acc_code, date_from=date_from, date_to=date_to)
@@ -190,7 +192,8 @@ def list_advances(
         db, page=page, page_size=page_size_n, statuses=statuses, overdue=overdue, employee_id=employee_id,
         acc_code=acc_code, date_from=date_from, date_to=date_to, cost_center=logic.clean_text(cost_center), q=logic.clean_q(q),
         department=logic.clean_text(department), sort=sort,
-        same_department_as=logic.clean_text(same_department_as))
+        same_department_as=logic.clean_text(same_department_as),
+        same_division_as=logic.clean_text(same_division_as))
 
 
 @router.get("/summary")

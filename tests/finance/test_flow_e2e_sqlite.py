@@ -379,6 +379,16 @@ def test_happy_path_refund(api):
         "/finance/advances", params={"page": 1, "same_department_as": who}).json()["items"]]
     assert dept_ids(LEAD) == [fid] and dept_ids(REQ) == [fid]
     assert dept_ids(FV) == [] and dept_ids("NOBODY") == []
+    # ทั้งฝ่าย (19/12/2026): OPS + บัญชีอยู่ฝ่าย 7, การเงินฝ่าย 8 · ยังไม่ตั้งฝ่าย = ไม่เห็นใบใคร
+    div_ids = lambda who: [i["form_id"] for i in a.c.get(
+        "/finance/advances", params={"page": 1, "same_division_as": who}).json()["items"]]
+    assert div_ids(LEAD) == []
+    with a.Session() as db:
+        for dept_id, div in ((OPS, 7), (ACC_DEPT, 7), (FIN_DEPT, 8)):
+            db.query(Department).filter_by(department_id=dept_id).update({"division_id": div})
+        db.commit()
+    assert div_ids(LEAD) == [fid] and div_ids(FV) == [fid]
+    assert div_ids(FP) == [] and div_ids(SUPER) == [] and div_ids("NOBODY") == []
     req = a.detail(fid)["request"]
     assert (req["bank"], req["account_no"], req["account_name"]) == ("KBANK", "1234567890", "สมชาย ใจดี")
     got = a.mails("1 submit 12,000", fid)
