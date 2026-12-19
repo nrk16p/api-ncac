@@ -1,5 +1,5 @@
 """อนุมัติการเคลียร์ — ตรรกะล้วน (ผู้ใช้สั่ง 19/10/2026) · ตั้งแต่ 26/10/2026 route ส่งยอดในใบขอเข้ามา
-ขั้นจึงเหมือนตอนขอเบิกเสมอ ไม่ว่าใช้จริงเท่าไหร่ (ดู test_flow_e2e_sqlite)"""
+ใช้น้อยกว่ายอดขอ ขั้นเท่าเดิม · ตั้งแต่ 19/12/2026 ใช้เกินจนข้ามชั้น ขั้นขยับขึ้นตาม TOA (ดู test_flow_e2e_sqlite)"""
 import os
 from decimal import Decimal
 
@@ -114,3 +114,74 @@ def test_latest_per_form_keeps_first_row_of_each_form():
     rows = [R(form_id="A", step=3, action="APPROVED"), R(form_id="A", step=1, action="REJECTED"),
             R(form_id="B", step=1, action="APPROVED"), R(form_id="A", step=2, action="APPROVED")]
     assert [(r.form_id, r.step) for r in cl.latest_per_form(rows)] == [("A", 3), ("B", 1)]
+
+
+# ---- ยอดที่ใช้คิดชั้นเคลียร์ (ผู้ใช้สั่ง 19/12/2026) ----
+# ใช้น้อยกว่ายอดขอ ชั้นเท่าเดิม · ใช้เกินจนข้ามชั้น ขยับขึ้นตาม TOA
+
+def test_ใช้น้อยกว่ายอดขอ_คิดจากยอดขอ():
+    assert cl.clear_amount(Decimal("4000"), Decimal("1500")) == Decimal("4000")
+    assert cl.clear_amount(Decimal("4000"), Decimal("0")) == Decimal("4000")
+
+
+def test_ยังไม่มียอดใช้จริง_คิดจากยอดขอ():
+    assert cl.clear_amount(Decimal("4000"), None) == Decimal("4000")
+
+
+def test_ใช้เกินยอดขอ_คิดจากยอดใช้จริง():
+    assert cl.clear_amount(Decimal("4000"), Decimal("6000")) == Decimal("6000")
+    assert cl.clear_amount(4000.0, Decimal("6000.50")) == Decimal("6000.50")
+
+
+def test_ใช้เกินจนข้ามชั้น_สายอนุมัติยาวขึ้น():
+    p = plan(cl.clear_amount(Decimal("4000"), Decimal("6000")))
+    assert p["clause"] == "6.5"
+    assert [s["required_level"] for s in p["steps"]] == [3, 5]
+
+
+def test_ใช้เกินแต่ไม่ข้ามชั้น_สายเท่าเดิม():
+    p = plan(cl.clear_amount(Decimal("3000"), Decimal("3600")))
+    assert p["clause"] == "6.6"
+    assert [s["required_level"] for s in p["steps"]] == [3]
+
+
+# ---- ใช้เฉพาะใบที่ยื่นหลังวันเริ่ม (ผู้ใช้สั่ง 19/12/2026 "ไม่นับของเดิม คิดเฉพาะของใหม่หลัง deploy") ----
+from datetime import datetime  # noqa: E402
+
+
+def test_วันเริ่มเวลาไทย_แปลงเป็น_UTC_แบบในฐาน():
+    assert cl.parse_actual_from("2026-12-22T08:00") == datetime(2026, 12, 22, 1, 0)
+    assert cl.parse_actual_from("2026-12-22T08:00+07:00") == datetime(2026, 12, 22, 1, 0)
+
+
+def test_ไม่ตั้งวันเริ่มหรืออ่านไม่ออก_ปิดกติกาใหม่():
+    assert cl.parse_actual_from(None) is None
+    assert cl.parse_actual_from("  ") is None
+    assert cl.parse_actual_from("พรุ่งนี้") is None
+    assert not cl.actual_rule_applies(datetime(2027, 1, 1), None)
+
+
+def test_ใบที่ยื่นก่อนวันเริ่มใช้กติกาเดิม_ตั้งแต่วันเริ่มใช้กติกาใหม่():
+    start = datetime(2026, 12, 22, 1, 0)
+    assert not cl.actual_rule_applies(datetime(2026, 12, 22, 0, 59), start)
+    assert cl.actual_rule_applies(datetime(2026, 12, 22, 1, 0), start)
+    assert not cl.actual_rule_applies(None, start)
+
+
+# ---- อนุมัติซ้ำเฉพาะตอนชั้นขยับขึ้น (ผู้ใช้สั่ง 19/12/2026) ----
+
+def test_ชั้นขยับขึ้น_ต้องอนุมัติใหม่():
+    assert cl.needs_reapproval("6.6", "6.5", TIERS) is True
+    assert cl.needs_reapproval("6.6", "6.4", TIERS) is True
+
+
+def test_ชั้นเท่าเดิมหรือลดลง_ไม่ต้องอนุมัติซ้ำ():
+    assert cl.needs_reapproval("6.5", "6.5", TIERS) is False
+    assert cl.needs_reapproval("6.5", "6.6", TIERS) is False
+    assert cl.needs_reapproval("6.4", "6.7", TIERS) is False
+
+
+def test_ยังไม่เคยผ่าน_หรือหาข้อไม่เจอในตาราง_อนุมัติใหม่ไว้ก่อน():
+    assert cl.needs_reapproval(None, "6.6", TIERS) is True
+    assert cl.needs_reapproval("9.9", "6.6", TIERS) is True
+    assert cl.needs_reapproval("6.6", "9.9", TIERS) is True

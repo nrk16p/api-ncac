@@ -2,8 +2,10 @@
 (ผู้ใช้สั่ง 19/10/2026: "ตอนเคลียร์ ก่อนถึงบัญชี ต้องผ่านการอนุมัติตามขั้น เหมือนตอนขอเบิก")
 
 กติกาที่ตกลงกันไว้
-- ขั้นอนุมัติ **เหมือนตอนขอเบิกเสมอ** คิดจากยอดในใบขอ ไม่ว่าใช้จริงเท่าไหร่ ใช้ 0 ก็ต้องผ่าน
-  (ผู้ใช้สั่ง 26/10/2026 · เดิม 19/10 ตัดชั้นด้วยยอดที่ใช้จริง) — route เป็นคนส่งยอดในใบขอเข้ามา
+- ขั้นอนุมัติ **อย่างน้อยเท่าตอนขอเบิก** คิดจากยอดในใบขอ ใช้น้อยกว่าหรือใช้ 0 ก็ต้องผ่านชั้นเดิม
+  (ผู้ใช้สั่ง 26/10/2026 · เดิม 19/10 ตัดชั้นด้วยยอดที่ใช้จริง)
+- ใช้เกินยอดขอจนข้ามชั้น TOA → ขั้นขยับขึ้นตามยอดใช้จริง (ผู้ใช้สั่ง 19/12/2026) ดู clear_amount
+  ใช้เฉพาะใบที่ยื่นขอเบิกตั้งแต่ env CLEAR_TOA_ACTUAL_FROM (เวลาไทย) ใบเดิมในระบบใช้กติกาเดิม · ไม่ตั้ง env = ปิด
 - ขั้นตอนเหมือนตอนขอเบิกทุกอย่าง: ไล่ขั้นตาม TOA และขั้นพิเศษแผนกบัญชี
 - บัญชีส่งกลับแก้ไข แล้วผู้เบิกแก้ส่งใหม่ → ขึ้นอนุมัติใหม่ **เฉพาะตอนยังไม่เคยผ่าน หรือชั้นเปลี่ยน**
 
@@ -11,7 +13,10 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Mapping, Optional
+from zoneinfo import ZoneInfo
 
 from services.finance import approval_logic as rules
 from services.finance.advance_logic import AdvanceRuleError, InvalidTransition, NotAllowed
@@ -25,8 +30,42 @@ NOT_PENDING = "รายการนี้ไม่ได้รออนุม�
 REJECT_REMARK_REQUIRED = "กรุณาระบุเหตุผลที่ไม่อนุมัติการเคลียร์"
 
 
+BKK = ZoneInfo("Asia/Bangkok")
+
+
+def parse_actual_from(raw: Optional[str]) -> Optional[datetime]:
+    """env CLEAR_TOA_ACTUAL_FROM เช่น "2026-12-22T08:00" (เวลาไทย) → naive UTC แบบเดียวกับ created_at ในฐาน
+    ว่างหรืออ่านไม่ออก → None = ปิดกติกาใหม่"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        at = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=BKK)
+    return at.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def actual_rule_applies(request_created_at: Optional[datetime], start: Optional[datetime]) -> bool:
+    """ใบนี้ใช้กติกาใช้เกินแล้วขยับชั้นไหม — เฉพาะใบที่ยื่นขอเบิกตั้งแต่วันเริ่ม (ผู้ใช้สั่ง 19/12/2026)"""
+    if start is None or request_created_at is None:
+        return False
+    return request_created_at >= start
+
+
+def clear_amount(requested, actual):
+    """ยอดที่ใช้คิดชั้นอนุมัติเคลียร์ = ยอดที่มากกว่าระหว่างยอดขอกับยอดใช้จริง (ผู้ใช้สั่ง 19/12/2026)
+    ใช้น้อยกว่ายอดขอ ชั้นเท่าเดิม · ใช้เกินจนข้ามชั้น ขยับขึ้นตาม TOA · ยังไม่มียอดใช้จริง ใช้ยอดขอ"""
+    req = Decimal(str(requested))
+    if actual is None:
+        return req
+    return max(req, Decimal(str(actual)))
+
+
 def plan(tiers, people: Mapping[str, Mapping], mappings, requester_employee_id: str, amount) -> dict:
-    """สายอนุมัติของการเคลียร์ — amount คือยอดในใบขอ จึงได้ขั้นเดียวกับตอนขอเบิกทุกอย่าง"""
+    """สายอนุมัติของการเคลียร์ — amount มาจาก clear_amount (ยอดขอ หรือยอดใช้จริงถ้าเกิน)"""
     return rules.evaluate(tiers, people, mappings, requester_employee_id, amount)
 
 
@@ -39,11 +78,20 @@ def needs_approval(plan_info: Mapping) -> bool:
     return bool(plan_info.get("steps"))
 
 
-def needs_reapproval(approved_clause: Optional[str], new_clause: str) -> bool:
-    """แก้แล้วส่งใหม่: ขึ้นอนุมัติใหม่เฉพาะตอนข้ามชั้น (ผู้ใช้เลือก 19/10/2026)"""
+def needs_reapproval(approved_clause: Optional[str], new_clause: str, tiers=None) -> bool:
+    """แก้แล้วส่งใหม่: ขึ้นอนุมัติใหม่เฉพาะตอนข้ามชั้น (ผู้ใช้เลือก 19/10/2026)
+    ส่ง tiers มา → อนุมัติใหม่เฉพาะตอนชั้น**ขยับขึ้น** ลดยอดลงชั้นต่ำกว่าไม่ต้องกดซ้ำ (ผู้ใช้สั่ง 19/12/2026)
+    หาข้อไม่เจอในตาราง → อนุมัติใหม่ไว้ก่อน"""
     if approved_clause is None:
         return True
-    return approved_clause != new_clause
+    if approved_clause == new_clause:
+        return False
+    if tiers is None:
+        return True
+    order = {t["clause"]: t["sort_order"] for t in tiers}
+    if approved_clause not in order or new_clause not in order:
+        return True
+    return order[new_clause] > order[approved_clause]
 
 
 def step_spec(plan_info: Mapping, step: int) -> Mapping:

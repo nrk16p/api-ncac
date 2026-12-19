@@ -441,7 +441,8 @@ def test_happy_path_refund(api):
     d = a.clear(fid, [5000, 4500])
     assert d["status"] == "CLEARING_APPROVAL"
     assert (d["fin"]["amount_actual"], d["fin"]["settle_amount"]) == (9500.0, 2500.0)
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3}
+    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+                                              "request_clause": "6.5"}
     got = a.mails("6 clear 9,500 (refund 2,500)", fid)
     assert_mails(got, {
         # รออนุมัติเคลียร์ยังไม่ถึงบัญชี ไม่ CC accountbkk (ผู้ใช้สั่ง 17/11/2026)
@@ -797,9 +798,10 @@ def test_clear_waiting_past_the_last_step_counts_as_the_last_step(api):
     assert a.put(fid, "clear-approve", {"action_by": LEAD})["status"] == "AWAITING_REVIEW"
 
 
-def test_send_back_then_reclear_skips_a_second_approval(api):
-    """ขั้นอนุมัติเคลียร์ตามใบขอ (26/10/2026) จึงไม่มีทาง "ข้ามชั้น" ตอนแก้ส่งใหม่แล้ว
-    อนุมัติเคลียร์ครบไปแล้ว บัญชีส่งกลับ ผู้เบิกแก้ยอดเท่าไหร่ก็กลับไปรอบัญชีตรวจเลย"""
+def test_send_back_then_reclear_skips_a_second_approval(api, monkeypatch):
+    """อนุมัติเคลียร์ครบไปแล้ว บัญชีส่งกลับ ผู้เบิกแก้ยอดแต่ยังอยู่ชั้นเดิม → กลับไปรอบัญชีตรวจเลย
+    แก้ยอดจนเกินยอดขอและข้ามชั้น → ต้องอนุมัติเคลียร์ใหม่ตามชั้นใหม่ (ผู้ใช้สั่ง 19/12/2026)"""
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", "2000-01-01T00:00")
     a = api
     fid = a.paid_advance(4000)
     a.clear(fid, [1500])  # ใบขอ 4,000 (6.6) → เคลียร์ขั้นเดียว lv3
@@ -821,12 +823,52 @@ def test_send_back_then_reclear_skips_a_second_approval(api):
     assert_mails(got, {summary(fid, "ส่งเคลียร์เงินแล้ว"): ([email_of(REQ)], [ACCOUNT_BOX])})
     assert "ขั้นต่อไป ส่งเอกสารตัวจริงให้บัญชี" in got[summary(fid, "ส่งเคลียร์เงินแล้ว")]["html"][0]
 
-    # send back again, re-clear far above the old amount → still straight back to accounting
+    # send back again, re-clear 6,000 on a 4,000 request → 6.6 becomes 6.5, so the head approves again (lv3 → lv5)
     a.put(fid, "send-back", {"action_by": FR, "review_remark": "ยอดไม่ตรง"})
     a.mails()
     d = a.clear(fid, [6000], settle_date=False)
-    assert d["status"] == "AWAITING_REVIEW"
-    assert set(a.mails()) == {summary(fid, "ส่งเคลียร์เงินแล้ว")}
+    assert d["status"] == "CLEARING_APPROVAL"
+    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+                                              "request_clause": "6.6"}
+    assert set(a.mails()) == {summary(fid, "ส่งเคลียร์เงินแล้ว"), summary(fid, "รอท่านอนุมัติการเคลียร์")}
+
+
+def test_clear_over_the_request_moves_up_a_tier(api, monkeypatch):
+    """ผู้ใช้สั่ง 19/12/2026: ใช้เกินยอดขอจนข้ามชั้น TOA → อนุมัติเคลียร์ตามชั้นใหม่
+    ขอ 4,000 (6.6 ขั้นเดียว lv3) ใช้จริง 6,000 (6.5) → ต้องผ่าน lv3 แล้ว lv5"""
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", "2000-01-01T00:00")
+    a = api
+    fid = a.paid_advance(4000)
+    d = a.clear(fid, [6000], settle_date=False)
+    assert d["status"] == "CLEARING_APPROVAL"
+    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+                                              "request_clause": "6.6"}
+    q = a.c.get("/finance/clear-approvals/pending", params={"employee_id": LEAD}).json()
+    assert [(x["form_id"], x["step"], x["total_steps"]) for x in q] == [(fid, 1, 2)]
+    a.mails()
+    assert a.put(fid, "clear-approve", {"action_by": LEAD})["status"] == "CLEARING_APPROVAL"
+    assert_mails(a.mails(), {summary(fid, "รอท่านอนุมัติการเคลียร์"): ([email_of(MGR)], [email_of(REQ)])})
+    assert a.put(fid, "clear-approve", {"action_by": MGR})["status"] == "AWAITING_REVIEW"
+
+
+def test_request_made_before_the_start_keeps_the_old_rule(api, monkeypatch):
+    """ใบที่ยื่นก่อนวันเริ่ม (ใบเดิมในระบบตอน deploy) ใช้เกินจนข้ามชั้นก็ยังขั้นเดียวตามใบขอ (ผู้ใช้สั่ง 19/12/2026)"""
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", "2999-01-01T00:00")
+    a = api
+    fid = a.paid_advance(4000)
+    d = a.clear(fid, [6000], settle_date=False)
+    assert d["status"] == "CLEARING_APPROVAL"
+    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 1, "clause": "6.6", "required_level": 3,
+                                              "request_clause": "6.6"}
+    assert a.put(fid, "clear-approve", {"action_by": LEAD})["status"] == "AWAITING_REVIEW"
+
+
+def test_no_start_set_keeps_the_old_rule(api, monkeypatch):
+    monkeypatch.delenv("CLEAR_TOA_ACTUAL_FROM", raising=False)
+    a = api
+    fid = a.paid_advance(4000)
+    a.clear(fid, [6000], settle_date=False)
+    assert a.detail(fid)["clear_approval"]["total_steps"] == 1
 
 
 def test_clearing_follows_the_toa_ladder_and_a_manager_may_skip(api):
@@ -858,7 +900,8 @@ def test_clear_with_zero_spent_still_goes_through_the_request_steps(api):
 
     d = a.clear(fid, [0], who="F010")
     assert d["status"] == "CLEARING_APPROVAL"
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.6", "required_level": 3}
+    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.6", "required_level": 3,
+                                              "request_clause": "6.6"}
     got = a.mails()
     assert set(got[summary(fid, "รอท่านอนุมัติการเคลียร์")]["to"]) == {email_of(x) for x in ("F001", "F003", "F004", "F005")}
 
@@ -875,7 +918,8 @@ def test_clear_spending_less_keeps_the_request_steps(api):
     fid = a.paid_advance(12000, approver=MGR)
     d = a.clear(fid, [1000])
     assert d["status"] == "CLEARING_APPROVAL"
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3}
+    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+                                              "request_clause": "6.5"}
     q = a.c.get("/finance/clear-approvals/pending", params={"employee_id": LEAD}).json()
     assert [(x["form_id"], x["step"], x["total_steps"], x["clause"]) for x in q] == [(fid, 1, 2, "6.5")]
     a.put(fid, "clear-approve", {"action_by": LEAD})
@@ -883,18 +927,6 @@ def test_clear_spending_less_keeps_the_request_steps(api):
     a.put(fid, "clear-approve", {"action_by": ASM}, expect=403)   # ขั้น 2 ต้อง lv5 ตามใบขอ
     assert a.put(fid, "clear-approve", {"action_by": MGR})["status"] == "AWAITING_REVIEW"
 
-
-def test_clear_spending_more_still_follows_the_request(api):
-    """ขอ 4,000 (6.6 ขั้นเดียว lv3) ใช้จริง 6,000 ขั้นอนุมัติเคลียร์ยังตามใบขอ ไม่ขยับขึ้น"""
-    a = api
-    fid = a.paid_advance(4000)
-    d = a.clear(fid, [6000], settle_date=False)
-    assert d["status"] == "CLEARING_APPROVAL"
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 1, "clause": "6.6", "required_level": 3}
-    assert a.put(fid, "clear-approve", {"action_by": LEAD})["status"] == "AWAITING_REVIEW"
-
-
-# ================================================================ 4. test-box redirect + account box override
 
 def test_email_test_to_redirects_with_banner(api, monkeypatch):
     monkeypatch.setenv("FINANCE_EMAIL_TEST_TO", "uat@test.local")
@@ -1085,3 +1117,95 @@ def test_before_sql_runs_extra_pay_still_needs_the_date(api):
     assert r.status_code == 422 and "วันที่การเงินโอนเงินเพิ่ม" in r.text
     assert a.status(fid) == "AWAITING_REVIEW"
     assert a.put(fid, "confirm", _close_body(settle_date=today().isoformat()))["status"] == "CLOSED"
+
+
+# ================================================================ QA: ใช้เกินจนข้ามชั้น (19/12/2026)
+
+NEW_RULE = "2000-01-01T00:00"
+
+
+def test_qa_boundary_exactly_at_the_cap_stays_put(api, monkeypatch):
+    """ขอ 4,000 ใช้ 5,000 พอดีเพดานข้อ 6.6 → ยังขั้นเดียว · ใช้ 5,000.01 → ข้อ 6.5 สองขั้น"""
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", NEW_RULE)
+    a = api
+    fid = a.paid_advance(4000)
+    a.clear(fid, [5000], settle_date=False)
+    assert a.detail(fid)["clear_approval"]["clause"] == "6.6"
+    assert a.detail(fid)["clear_approval"]["total_steps"] == 1
+    fid2 = a.paid_advance(4000)
+    a.clear(fid2, ["5000.01"], settle_date=False)
+    ca = a.detail(fid2)["clear_approval"]
+    assert (ca["clause"], ca["total_steps"], ca["request_clause"]) == ("6.5", 2, "6.6")
+
+
+def test_qa_jump_two_tiers_needs_three_steps(api, monkeypatch):
+    """ขอ 4,000 (6.6) ใช้ 30,000 (6.4) → lv3 → lv5 → lv8 ครบสามขั้นก่อนถึงบัญชี"""
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", NEW_RULE)
+    a = api
+    fid = a.paid_advance(4000)
+    a.clear(fid, [30000], settle_date=False)
+    ca = a.detail(fid)["clear_approval"]
+    assert (ca["clause"], ca["total_steps"]) == ("6.4", 3)
+    a.put(fid, "clear-approve", {"action_by": LEAD})
+    q = a.c.get("/finance/clear-approvals/pending", params={"employee_id": MGR}).json()
+    assert [(x["form_id"], x["step"], x["total_steps"]) for x in q if x["form_id"] == fid] == [(fid, 2, 3)]
+    a.put(fid, "clear-approve", {"action_by": ASM}, expect=403)  # lv4 ไม่ถึงขั้น 2 (lv5)
+    a.put(fid, "clear-approve", {"action_by": MGR})
+    assert a.status(fid) == "CLEARING_APPROVAL"
+    assert a.put(fid, "clear-approve", {"action_by": EXEC})["status"] == "AWAITING_REVIEW"
+
+
+def test_qa_head_rejects_then_reclear_within_the_request_tier(api, monkeypatch):
+    """ใช้ 6,000 (6.5) หัวหน้าไม่อนุมัติ ผู้เบิกแก้เหลือ 4,500 (6.6) → ขั้นเดียวตามใบขอ"""
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", NEW_RULE)
+    a = api
+    fid = a.paid_advance(4000)
+    a.clear(fid, [6000], settle_date=False)
+    a.put(fid, "clear-reject", {"action_by": LEAD, "review_remark": "ใบเสร็จเกิน"})
+    assert a.status(fid) == "SENT_BACK"
+    a.clear(fid, [4500], settle_date=False)
+    ca = a.detail(fid)["clear_approval"]
+    assert (ca["clause"], ca["total_steps"], ca["step"]) == ("6.6", 1, 1)
+    assert a.put(fid, "clear-approve", {"action_by": LEAD})["status"] == "AWAITING_REVIEW"
+
+
+def test_qa_accounting_sends_back_and_amount_drops_a_tier(api, monkeypatch):
+    """อนุมัติเคลียร์ครบที่ข้อ 6.5 แล้ว บัญชีส่งกลับ ผู้เบิกลดยอดเหลือ 4,500 (6.6) → ไม่ต้องอนุมัติซ้ำ"""
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", NEW_RULE)
+    a = api
+    fid = a.paid_advance(4000)
+    a.clear(fid, [6000], settle_date=False)
+    a.put(fid, "clear-approve", {"action_by": LEAD})
+    a.put(fid, "clear-approve", {"action_by": MGR})
+    a.put(fid, "send-back", {"action_by": FR, "review_remark": "ยอดเกิน"})
+    d = a.clear(fid, [4500], settle_date=False)
+    # ชั้นลดลง → ไม่ต้องอนุมัติซ้ำ กลับไปรอบัญชีตรวจเลย (ผู้ใช้สั่ง 19/12/2026 อนุมัติใหม่เฉพาะตอนชั้นขยับขึ้น)
+    assert d["status"] == "AWAITING_REVIEW"
+
+
+def test_qa_old_request_reclear_higher_keeps_old_rule(api, monkeypatch):
+    """ใบเดิมก่อนวันเริ่ม: บัญชีส่งกลับ แก้ยอดสูงขึ้นจนข้ามชั้น → กลับไปรอบัญชีตรวจเหมือนเดิม"""
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", "2999-01-01T00:00")
+    a = api
+    fid = a.paid_advance(4000)
+    a.clear(fid, [1500])
+    a.put(fid, "clear-approve", {"action_by": LEAD})
+    a.put(fid, "send-back", {"action_by": FR, "review_remark": "ขาดใบเสร็จ"})
+    assert a.clear(fid, [9000], settle_date=False)["status"] == "AWAITING_REVIEW"
+
+
+def test_qa_bad_start_value_is_off(api, monkeypatch):
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", "22/12/2026")
+    a = api
+    fid = a.paid_advance(4000)
+    a.clear(fid, [6000], settle_date=False)
+    assert a.detail(fid)["clear_approval"]["total_steps"] == 1
+
+
+def test_qa_new_rule_refund_and_zero_still_follow_the_request(api, monkeypatch):
+    monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", NEW_RULE)
+    a = api
+    fid = a.paid_advance(12000, approver=MGR)
+    a.clear(fid, [0])
+    ca = a.detail(fid)["clear_approval"]
+    assert (ca["clause"], ca["total_steps"], ca["request_clause"]) == ("6.5", 2, "6.5")

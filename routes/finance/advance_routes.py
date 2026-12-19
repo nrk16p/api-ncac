@@ -239,13 +239,15 @@ def get_advance(form_id: str, db: Session = Depends(get_db)):
         sub = repo.get_advance_submission(db, form_id)
         adv = db.query(FinAdvance).filter(FinAdvance.submission_id == sub.id).first()
         try:
-            info, _ctx = _clear_plan(db, sub)
+            info, ctx = _clear_plan(db, sub)
             step = _clear_step(adv, info)
             detail["clear_approval"] = {
                 "step": step,
                 "total_steps": len(info["steps"]),
                 "clause": info["clause"],
                 "required_level": clr.step_spec(info, step)["required_level"],
+                # ข้อ TOA ตามยอดขอ — ต่างจาก clause เมื่อใช้เกินจนข้ามชั้น (19/12/2026) หน้าเว็บบอกผู้อนุมัติ
+                "request_clause": clr.clause_for(ctx.tiers, detail["request"]["amount"]),
             }
         except logic.AdvanceRuleError:
             pass
@@ -666,7 +668,7 @@ def clear_advance(form_id: str, body: ClearIn, background_tasks: BackgroundTasks
         info, clear_ctx = _clear_plan(db, sub)
     except logic.AdvanceRuleError as exc:
         raise _rule_error(exc)
-    if clr.needs_reapproval(adv.clear_approved_clause, info["clause"]) and clr.needs_approval(info):
+    if clr.needs_reapproval(adv.clear_approved_clause, info["clause"], clear_ctx.tiers) and clr.needs_approval(info):
         adv.fin_status = logic.FIN_CLEAR_PENDING
         adv.clear_approval_level = clr.STEP_LEADER
         _clear_log(db, form_id, clr.STEP_LEADER, "SUBMITTED", info["clause"], total_net,
@@ -724,12 +726,19 @@ def _queue_clear_pending(background_tasks, db: Session, sub, info, ctx, step, **
 # ---------------------------- อนุมัติการเคลียร์ (ผู้ใช้สั่ง 19/10/2026) ----------------------------
 
 def _clear_plan(db: Session, sub):
-    """สายอนุมัติของการเคลียร์ = สายเดียวกับตอนขอเบิก คิดจากยอดในใบขอ ไม่ใช่ยอดที่ใช้จริง (ผู้ใช้สั่ง 26/10/2026)"""
+    """สายอนุมัติของการเคลียร์ คิดจากยอดในใบขอ ใช้น้อยกว่าก็ชั้นเดิม (ผู้ใช้สั่ง 26/10/2026)
+    ใช้เกินยอดขอจนข้ามชั้น TOA → คิดจากยอดใช้จริง ขั้นขยับขึ้น (ผู้ใช้สั่ง 19/12/2026)
+    เฉพาะใบที่ยื่นขอเบิกตั้งแต่ env CLEAR_TOA_ACTUAL_FROM — ใบเดิมในระบบไม่นับ
+    ตอนส่งเคลียร์ adv.amount_actual ถูกตั้งค่าใหม่ใน session ก่อนเรียก จึงได้ยอดล่าสุดเสมอ"""
     ctx = approval_repo.load_context(db, fresh=True)
     ctx = approval_repo.ensure_people(db, ctx, sub.created_by)
     amount = approval_repo._amount_of(db, sub.id)
     if amount is None:
         raise logic.AdvanceRuleError("ไม่พบยอดเงินในใบคำขอเบิก จึงหาผู้อนุมัติการเคลียร์ไม่ได้")
+    start = clr.parse_actual_from(os.getenv("CLEAR_TOA_ACTUAL_FROM"))
+    if clr.actual_rule_applies(sub.created_at, start):  # ใบเดิมก่อนวันเริ่ม ใช้ยอดขออย่างเดียวเหมือนเดิม
+        adv = db.query(FinAdvance).filter(FinAdvance.submission_id == sub.id).first()
+        amount = clr.clear_amount(amount, adv.amount_actual if adv is not None else None)
     return clr.plan(ctx.tiers, ctx.people, ctx.mappings, sub.created_by, amount), ctx
 
 
