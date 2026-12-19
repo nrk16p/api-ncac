@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, selectinload
 from database import get_db
 from fastapi import BackgroundTasks
@@ -490,7 +491,16 @@ def users_by_employee_ids(db: Session, employee_ids) -> dict:
     return found
 
 
-def _approval_history_page(db, employee_id, start_date, end_date, page, page_size, scope="all"):
+def _history_outcome_clause(outcome):
+    """rejected = the case ended unapproved (ไม่อนุมัติ at any step, or finance's ยกเลิก); approved = everything else.
+    Needs FinAdvance outer-joined; coalesce keeps an approved case with no fin row yet on the approved side."""
+    fin = func.coalesce(FinAdvance.fin_status, "")
+    if outcome == "rejected":
+        return or_(FormSubmission.status_approve == "Rejected", fin == fin_logic.FIN_CANCELLED)
+    return and_(FormSubmission.status_approve != "Rejected", fin != fin_logic.FIN_CANCELLED)
+
+
+def _approval_history_page(db, employee_id, start_date, end_date, page, page_size, scope="all", outcome="all", q=None):
     approver = users_by_employee_ids(db, [employee_id]).get(employee_id)
     if not approver:
         return {"items": [], "total": 0, "page": page, "page_size": page_size}
@@ -504,6 +514,12 @@ def _approval_history_page(db, employee_id, start_date, end_date, page, page_siz
                    .join(FormMaster, FormMaster.id == FormSubmission.form_master_id))
         light_q = light_q.filter(FormMaster.form_type == ADVANCE_FORM_TYPE if scope == "advance"
                                  else FormMaster.form_type != ADVANCE_FORM_TYPE)
+    if scope == "advance" and (outcome in ("approved", "rejected") or q):
+        light_q = light_q.outerjoin(FinAdvance, FinAdvance.submission_id == FormSubmission.id)
+        if outcome in ("approved", "rejected"):
+            light_q = light_q.filter(_history_outcome_clause(outcome))
+        if q:
+            light_q = light_q.filter(fin_repo._search_condition(q))
     light = light_q.order_by(*order).all()
     kept = latest_log_per_submission((r[0], r[1]) for r in light)
     page_ids = kept[(page - 1) * page_size: page * page_size]
@@ -583,12 +599,15 @@ def get_approval_history(
     page: int | None = Query(None, ge=1, le=1_000_000),
     page_size: str | None = Query("20"),
     scope: str | None = Query("all"),
+    outcome: str | None = Query("all"),
+    q: str | None = Query(None, max_length=200),
     db: Session = Depends(get_db),
 ):
     """`scope` (paged mode only): advance = form_type Advance (is_advance_submission), it = others, all; applied in
     SQL before paging. Without `page`: the full array (IT and ADV, unchanged). With `page` (1-based): {items, total, page,
     page_size}; page < 1 or > 1,000,000, page_size outside 1..200 or scope not advance|it|all → 422. Without `page`,
-    `page_size` and `scope` are ignored (never a 422)."""
+    `page_size` and `scope` are ignored (never a 422). `outcome` (approved|rejected|all, by the case's own result) and
+    `q` (form_id / requester / purpose / voucher, as the finance list) apply to scope=advance pages only."""
     if isinstance(page, int):  # (a direct call without the arg leaves the Query default object here)
         size = fin_logic.parse_page_size(page_size if isinstance(page_size, (int, str)) else None)
         if size is None:
@@ -596,7 +615,11 @@ def get_approval_history(
         scope = scope if isinstance(scope, str) else "all"
         if scope not in ("advance", "it", "all"):
             raise HTTPException(422, "scope ต้องเป็น advance, it หรือ all")
-        return _approval_history_page(db, employee_id, start_date, end_date, page, size, scope)
+        outcome = outcome if isinstance(outcome, str) else "all"
+        if outcome not in ("approved", "rejected", "all"):
+            raise HTTPException(422, "outcome ต้องเป็น approved, rejected หรือ all")
+        q = fin_logic.clean_q(q if isinstance(q, str) else None)
+        return _approval_history_page(db, employee_id, start_date, end_date, page, size, scope, outcome, q)
 
     approver = get_user_by_employee_id(db, employee_id)
     if not approver:

@@ -576,3 +576,40 @@ def test_history_case_state_shows_later_rejection_and_fin_status(monkeypatch):
 def test_history_case_state_skips_queries_without_advance_rows():
     db = NS(query=lambda *e: (_ for _ in ()).throw(AssertionError("no query expected")))
     assert fa._advance_case_states(db, [NS(id=1, form=NS(form_code="IT"), status_approve="Approved")]) == {}
+
+
+@pytest.mark.parametrize("outcome,needle", [("rejected", "form_submissions.status_approve ="),
+                                            ("approved", "form_submissions.status_approve !=")])
+def test_history_outcome_filters_in_sql_before_paging(monkeypatch, outcome, needle):
+    approver = NS(id=9, employee_id="A1", firstname="a", lastname="b")
+    monkeypatch.setattr(fa, "users_by_employee_ids", lambda db, ids: {"A1": approver})
+    seen = []
+    fa.get_approval_history(employee_id="A1", start_date=None, end_date=None, page=1, page_size=5, scope="advance",
+                            outcome=outcome, q=None, db=_history_db(seen))
+    assert any(n == "outerjoin" for n, _ in seen), seen
+    assert any(needle in clause and "coalesce(fin_advances.fin_status" in clause for _, clause in seen), seen
+
+
+def test_history_q_reuses_finance_search(monkeypatch):
+    approver = NS(id=9, employee_id="A1", firstname="a", lastname="b")
+    monkeypatch.setattr(fa, "users_by_employee_ids", lambda db, ids: {"A1": approver})
+    seen = []
+    fa.get_approval_history(employee_id="A1", start_date=None, end_date=None, page=1, page_size=5, scope="advance",
+                            outcome="all", q="  ADV-2611  ", db=_history_db(seen))
+    assert any("form_submissions.form_id ILIKE" in clause for _, clause in seen), seen
+
+
+def test_history_outcome_and_q_ignored_outside_advance_scope(monkeypatch):
+    approver = NS(id=9, employee_id="A1", firstname="a", lastname="b")
+    monkeypatch.setattr(fa, "users_by_employee_ids", lambda db, ids: {"A1": approver})
+    seen = []
+    fa.get_approval_history(employee_id="A1", start_date=None, end_date=None, page=1, page_size=5, scope="it",
+                            outcome="rejected", q="x", db=_history_db(seen))
+    assert not any(n == "outerjoin" for n, _ in seen)
+
+
+def test_history_unknown_outcome_is_422():
+    with pytest.raises(HTTPException) as e:
+        fa.get_approval_history(employee_id="A1", start_date=None, end_date=None, page=1, page_size=5,
+                                scope="advance", outcome="maybe", q=None, db=None)
+    assert e.value.status_code == 422
