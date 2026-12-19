@@ -863,12 +863,13 @@ def test_request_made_before_the_start_keeps_the_old_rule(api, monkeypatch):
     assert a.put(fid, "clear-approve", {"action_by": LEAD})["status"] == "AWAITING_REVIEW"
 
 
-def test_no_start_set_keeps_the_old_rule(api, monkeypatch):
+def test_no_env_uses_the_built_in_start_so_new_requests_follow_the_rule(api, monkeypatch):
+    """ไม่ตั้ง env → ใช้วันเริ่มในโค้ด ใบที่ยื่นตอนนี้เป็นใบใหม่ จึงขยับชั้นตามยอดใช้จริง (19/12/2026)"""
     monkeypatch.delenv("CLEAR_TOA_ACTUAL_FROM", raising=False)
     a = api
     fid = a.paid_advance(4000)
     a.clear(fid, [6000], settle_date=False)
-    assert a.detail(fid)["clear_approval"]["total_steps"] == 1
+    assert a.detail(fid)["clear_approval"]["total_steps"] == 2
 
 
 def test_clearing_follows_the_toa_ladder_and_a_manager_may_skip(api):
@@ -1194,12 +1195,12 @@ def test_qa_old_request_reclear_higher_keeps_old_rule(api, monkeypatch):
     assert a.clear(fid, [9000], settle_date=False)["status"] == "AWAITING_REVIEW"
 
 
-def test_qa_bad_start_value_is_off(api, monkeypatch):
+def test_qa_bad_start_value_falls_back_to_the_built_in_start(api, monkeypatch):
     monkeypatch.setenv("CLEAR_TOA_ACTUAL_FROM", "22/12/2026")
     a = api
     fid = a.paid_advance(4000)
     a.clear(fid, [6000], settle_date=False)
-    assert a.detail(fid)["clear_approval"]["total_steps"] == 1
+    assert a.detail(fid)["clear_approval"]["total_steps"] == 2
 
 
 def test_qa_new_rule_refund_and_zero_still_follow_the_request(api, monkeypatch):

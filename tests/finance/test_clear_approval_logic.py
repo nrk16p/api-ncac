@@ -185,3 +185,12 @@ def test_ยังไม่เคยผ่าน_หรือหาข้อไ�
     assert cl.needs_reapproval(None, "6.6", TIERS) is True
     assert cl.needs_reapproval("9.9", "6.6", TIERS) is True
     assert cl.needs_reapproval("6.6", "9.9", TIERS) is True
+
+
+def test_ไม่ตั้ง_env_ใช้วันเริ่มในโค้ด_กติกาเปิดเลย():
+    """ผู้ใช้ไม่อยากตั้ง env (19/12/2026): ไม่ตั้งหรือพิมพ์ผิด → ใช้ ACTUAL_FROM_DEFAULT"""
+    default = cl.parse_actual_from(cl.ACTUAL_FROM_DEFAULT)
+    assert default == datetime(2026, 12, 19, 4, 17)
+    assert cl.actual_from(None) == default
+    assert cl.actual_from("22/12/2026") == default
+    assert cl.actual_from("2027-01-01T08:00") == datetime(2027, 1, 1, 1, 0)
