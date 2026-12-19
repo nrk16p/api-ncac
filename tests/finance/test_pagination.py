@@ -140,7 +140,8 @@ def test_declared_param_bounds():
 
 def _call(**kw):
     base = dict(status=None, overdue=None, employee_id=None, acc_code=None, date_from=None, date_to=None,
-                cost_center=None, q=None, department=None, sort="desc", page=None, page_size=20, db=object())
+                cost_center=None, q=None, department=None, same_department_as=None, sort="desc", page=None, page_size=20,
+                db=object())
     base.update(kw)
     return routes.list_advances(**base)
 
@@ -156,8 +157,8 @@ def test_paged_mode_passes_params(monkeypatch):
     seen = {}
     monkeypatch.setattr(repo, "list_advances_page", lambda db, **k: seen.update(k) or {"items": [], "total": 0})
     _call(page=2, page_size=50, status="SENT_BACK,CLOSED", overdue=True, q="ab", cost_center="CC1",
-          employee_id="E1", date_from=date(2026, 10, 1), department="บัญชี", sort="asc")
-    assert seen["department"] == "บัญชี" and seen["sort"] == "asc"
+          employee_id="E1", date_from=date(2026, 10, 1), department="บัญชี", sort="asc", same_department_as="E2")
+    assert seen["department"] == "บัญชี" and seen["sort"] == "asc" and seen["same_department_as"] == "E2"
     assert seen["page"] == 2 and seen["page_size"] == 50 and seen["statuses"] == ["SENT_BACK", "CLOSED"]
     assert seen["overdue"] is True and seen["q"] == "ab" and seen["cost_center"] == "CC1"
     assert seen["date_from"] == date(2026, 10, 1) and seen["employee_id"] == "E1"

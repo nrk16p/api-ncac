@@ -218,7 +218,7 @@ def serialize_advance(sub, adv, request, people, acc_names, today, clear_items=N
 
 
 def _scoped_query(db, entities, *, employee_id=None, acc_code=None, date_from=None, date_to=None,
-                  cost_center=None, q=None, department=None):
+                  cost_center=None, q=None, department=None, same_department_as=None):
     """Advance submissions (+ optional fin row) in scope. date_from/date_to filter form_submissions.created_at by
     Bangkok calendar day — the same field the FE month filter uses (toBkkYM(item.created_at))."""
     query = (
@@ -246,6 +246,13 @@ def _scoped_query(db, entities, *, employee_id=None, acc_code=None, date_from=No
             u.employee_id == FormSubmission.created_by,
             d.department_id == u.department_id,
             d.department_name_th == department))
+    if same_department_as:
+        # ทั้งแผนก (ผู้ใช้สั่ง 19/12/2026): ผู้เบิกอยู่ department_id เดียวกับคนนี้ · คนที่ไม่มีแผนกไม่เห็นใบใคร
+        u, me = aliased(User), aliased(User)
+        mine = (db.query(me.department_id).filter(me.employee_id == same_department_as,
+                                                  me.department_id.isnot(None)).scalar_subquery())
+        query = query.filter(exists().where(u.employee_id == FormSubmission.created_by,
+                                            u.department_id == mine))
     q = logic.clean_q(q)
     if q:
         query = query.filter(_search_condition(q))
@@ -356,11 +363,12 @@ def list_advances(db, *, status=None, overdue=None, employee_id=None, acc_code=N
 
 def list_advances_page(db, *, page, page_size, statuses=None, overdue=None, employee_id=None, acc_code=None,
                        date_from=None, date_to=None, cost_center=None, q=None, department=None,
-                       sort="desc"):
+                       sort="desc", same_department_as=None):
     """Server-side paging (v3 §9): status/overdue/search filtering and paging run in SQL. Queries: summary
     GROUP BY, total count, one page, then one batch each for values, people, accounts and clear items."""
     scope = dict(employee_id=employee_id, acc_code=acc_code, date_from=date_from, date_to=date_to,
-                 cost_center=logic.clean_text(cost_center), q=q, department=logic.clean_text(department))
+                 cost_center=logic.clean_text(cost_center), q=q, department=logic.clean_text(department),
+                 same_department_as=logic.clean_text(same_department_as))
     today = today_bkk()
     overdue_flag = case((overdue_clause(today), 1), else_=0)
     overdue_paid = case((overdue_clause(today), FinAdvance.amount_paid), else_=0)

@@ -374,6 +374,11 @@ def test_happy_path_refund(api):
     fid = a.submit(12000)
     assert fid.startswith("ADV-") and len(fid) == len("ADV-2610-001")
     assert a.status(fid) == "PENDING_APPROVAL"
+    # ทั้งแผนก (19/12/2026): คนแผนกเดียวกัน (OPS) เห็นใบ · แผนกอื่น/ไม่มีรหัส ไม่เห็น
+    dept_ids = lambda who: [i["form_id"] for i in a.c.get(
+        "/finance/advances", params={"page": 1, "same_department_as": who}).json()["items"]]
+    assert dept_ids(LEAD) == [fid] and dept_ids(REQ) == [fid]
+    assert dept_ids(FV) == [] and dept_ids("NOBODY") == []
     req = a.detail(fid)["request"]
     assert (req["bank"], req["account_no"], req["account_name"]) == ("KBANK", "1234567890", "สมชาย ใจดี")
     got = a.mails("1 submit 12,000", fid)
