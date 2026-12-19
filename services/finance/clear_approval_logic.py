@@ -93,3 +93,18 @@ def check_reject(status_pending: bool, eligible: bool, remark) -> str:
     if not text:
         raise AdvanceRuleError(REJECT_REMARK_REQUIRED)
     return text
+
+
+HISTORY_ACTIONS = ("APPROVED", "REJECTED")
+
+
+def latest_per_form(rows) -> list:
+    """rows: log ของผู้อนุมัติคนหนึ่ง เรียงใหม่สุดก่อน (created_at desc, id asc) → เก็บแถวแรกของแต่ละใบ
+    = การกดล่าสุดของคนนั้น · ขั้นที่ข้ามให้ถูกบันทึกเวลาเดียวกันหลังขั้นที่กดจริง จึงได้ขั้นที่กดจริงเสมอ"""
+    seen, kept = set(), []
+    for row in rows:
+        if row.form_id in seen:
+            continue
+        seen.add(row.form_id)
+        kept.append(row)
+    return kept

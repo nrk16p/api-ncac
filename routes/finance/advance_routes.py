@@ -802,6 +802,38 @@ def clear_approvals_pending(employee_id: str, db: Session = Depends(get_db)):
     return out
 
 
+@router.get("/clear-approvals/history")
+def clear_approvals_history(employee_id: str, limit: int = Query(500, ge=1, le=2000),
+                            db: Session = Depends(get_db)):
+    """ใบที่คนนี้อนุมัติ/ไม่อนุมัติการเคลียร์ไปแล้ว ใบละแถว (การกดล่าสุด) ใหม่สุดก่อน — แท็บเคลียร์ที่อนุมัติแล้ว
+    (ผู้ใช้สั่ง 19/12/2026) · status = สถานะใบตอนนี้ ให้เห็นว่าไปถึงไหนแล้ว"""
+    logs = (db.query(FinClearApprovalLog)
+            .filter(FinClearApprovalLog.action_by == employee_id,
+                    FinClearApprovalLog.action.in_(clr.HISTORY_ACTIONS))
+            .order_by(FinClearApprovalLog.created_at.desc(), FinClearApprovalLog.id.asc())
+            .all())
+    kept = clr.latest_per_form(logs)[:limit]
+    out, today = [], repo.today_bkk()
+    for log in kept:
+        sub = repo.get_advance_submission(db, log.form_id)
+        if sub is None:
+            continue
+        adv = db.query(FinAdvance).filter(FinAdvance.submission_id == sub.id).first()
+        status, overdue = logic.derive_status(sub.status_approve, adv.fin_status if adv else None,
+                                              adv.clear_due_date if adv else None, today)
+        out.append({"form_id": log.form_id, "action": log.action, "step": log.step, "clause": log.clause,
+                    "remark": log.remark, "acted_at": repo._iso(log.created_at),
+                    "amount_actual": logic.jsonable(log.amount_actual),
+                    "amount_paid": logic.jsonable(adv.amount_paid) if adv else None,
+                    "settle_amount": logic.jsonable(adv.settle_amount) if adv else None,
+                    "status": status, "overdue": overdue, "requester_employee_id": sub.created_by})
+    people = repo.people_by_employee_id(db, [o["requester_employee_id"] for o in out]) if out else {}
+    for o in out:
+        person = people.get(o["requester_employee_id"]) or {}
+        o["requester_name"], o["requester_department"] = person.get("name"), person.get("department")
+    return out
+
+
 @router.put("/advances/{form_id}/clear-approve")
 def clear_approve(form_id: str, body: ClearApproveIn, background_tasks: BackgroundTasks,
                   db: Session = Depends(get_db)):

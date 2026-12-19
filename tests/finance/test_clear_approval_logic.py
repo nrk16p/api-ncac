@@ -107,3 +107,10 @@ def test_แก้แล้วส่งใหม่_ขึ้นอนุมั�
 def test_clause_for_ตรงกับ_plan():
     for amount in ("1800", "18000", "30000"):
         assert cl.clause_for(TIERS, Decimal(amount)) == plan(Decimal(amount))["clause"]
+
+
+def test_latest_per_form_keeps_first_row_of_each_form():
+    from types import SimpleNamespace as R
+    rows = [R(form_id="A", step=3, action="APPROVED"), R(form_id="A", step=1, action="REJECTED"),
+            R(form_id="B", step=1, action="APPROVED"), R(form_id="A", step=2, action="APPROVED")]
+    assert [(r.form_id, r.step) for r in cl.latest_per_form(rows)] == [("A", 3), ("B", 1)]

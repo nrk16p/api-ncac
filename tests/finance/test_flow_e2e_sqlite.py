@@ -450,6 +450,11 @@ def test_happy_path_refund(api):
     a.put(fid, "clear-approve", {"action_by": LEAD}, expect=403)  # the step-1 approver cannot take step 2
     d = a.put(fid, "clear-approve", {"action_by": MGR})
     assert d["status"] == "AWAITING_REVIEW"
+    hist = a.c.get("/finance/clear-approvals/history", params={"employee_id": LEAD}).json()
+    assert [(h["form_id"], h["action"], h["step"], h["status"]) for h in hist] == [(fid, "APPROVED", 1, "AWAITING_REVIEW")]
+    assert hist[0]["requester_employee_id"] == REQ and float(hist[0]["amount_actual"]) == 9500.0
+    assert [h["step"] for h in a.c.get("/finance/clear-approvals/history", params={"employee_id": MGR}).json()] == [2]
+    assert a.c.get("/finance/clear-approvals/history", params={"employee_id": REQ}).json() == []
     got = a.mails("7b clear-approve step 2 (MGR)", fid)
     letter_subject = "การเคลียร์เงิน Advance ผ่านการอนุมัติครบทุกขั้นแล้ว สมชาย ใจดี"
     assert_mails(got, {letter_subject: ([email_of(REQ)], [])})  # ไม่ CC accountbkk (17/11/2026)
