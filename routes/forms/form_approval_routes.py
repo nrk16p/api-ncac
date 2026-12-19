@@ -6,6 +6,7 @@ from services.email_service import render_form_rejected_th ,  send_email , rende
 from services.notify_guard import ADVANCE_FORM_TYPE, notifications_enabled
 from services.finance import advance_logic as fin_logic
 from services.finance import approval_repo
+from services.finance import advance_repo as fin_repo
 
 REJECT_REMARK_REQUIRED = "กรุณาระบุเหตุผลที่ไม่อนุมัติ"
 from services.finance import finance_mail as fin_mail
@@ -17,6 +18,7 @@ from models.master_model import (
     FormMaster,
 )
 from models import User, Position, Department
+from models.finance_model import FinAdvance
 from models.form_approver_division import FormApproverDivision
 from schemas.form_approver_schema import ApproverDivisionCreate
 from datetime import datetime, timedelta
@@ -520,12 +522,57 @@ def _approval_history_page(db, employee_id, start_date, end_date, page, page_siz
 
     requesters = users_by_employee_ids(db, [sub.created_by for _, sub in rows])
     departments = _load_departments(db, _get_request_cache(db)) if rows else {}
+    case_states = _advance_case_states(db, [sub for _, sub in rows])
     items = []
     for log, sub in rows:
         requester = requesters.get(sub.created_by)
         department = departments.get(requester.department_id) if requester and requester.department_id else None
-        items.append(_history_item(log, sub, approver, requester, department))
+        item = _history_item(log, sub, approver, requester, department)
+        item.update(case_states.get(sub.id, {}))
+        items.append(item)
     return {"items": items, "total": len(kept), "page": page, "page_size": page_size}
+
+
+def _advance_case_states(db, subs):
+    """The case's own status next to the approver's action: an approver who passed step 1 still sees the case as
+    ไม่อนุมัติ when a later step rejected it, or ปิดแล้ว once finance closed it. Advance rows only; two queries per page
+    (fin rows, rejection logs); {} without any advance row so IT history is untouched."""
+    adv_subs = [s for s in subs if getattr(s.form, "form_type", None) == ADVANCE_FORM_TYPE]
+    if not adv_subs:
+        return {}
+    ids = [s.id for s in adv_subs]
+    fins = {a.submission_id: a for a in db.query(FinAdvance).filter(FinAdvance.submission_id.in_(ids)).all()}
+    rejections = {}
+    rejected_ids = [s.id for s in adv_subs if s.status_approve == "Rejected"]
+    if rejected_ids:
+        # newest REJECTED log per submission = the decision that ended the case
+        for log, user in (
+            db.query(FormApprovalLog, User)
+            .outerjoin(User, User.id == FormApprovalLog.action_by)
+            .filter(FormApprovalLog.submission_id.in_(rejected_ids), FormApprovalLog.action == "REJECTED")
+            .order_by(FormApprovalLog.action_at.desc(), FormApprovalLog.id.desc())
+            .all()
+        ):
+            rejections.setdefault(log.submission_id, (log, user))
+    today = fin_repo.today_bkk()
+    out = {}
+    for s in adv_subs:
+        fin = fins.get(s.id)
+        status, overdue = fin_logic.derive_status(
+            s.status_approve, fin.fin_status if fin else None, fin.clear_due_date if fin else None, today)
+        state = {"case_status": status, "case_status_label": fin_logic.STATUS_LABELS[status], "case_overdue": overdue}
+        hit = rejections.get(s.id)
+        if hit:
+            log, user = hit
+            state["case_rejection"] = {
+                "level_no": log.level_no,
+                "by_employee_id": user.employee_id if user else None,
+                "by_name": f"{user.firstname or ''} {user.lastname or ''}".strip() if user else None,
+                "remark": log.remark,
+                "action_at": log.action_at,
+            }
+        out[s.id] = state
+    return out
 
 
 @router.get("/approval-history")

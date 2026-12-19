@@ -549,3 +549,30 @@ def test_history_unpaged_ignores_bad_params_and_paged_validates(monkeypatch):
 def test_docstring_states_summary_applies_cost_center_department():
     doc = " ".join(routes.list_advances.__doc__.split())
     assert "only `options` also ignores cost_center and department" in doc
+
+
+def test_history_case_state_shows_later_rejection_and_fin_status(monkeypatch):
+    """An approver who passed step 1 sees the case's own status: ไม่อนุมัติ (with who rejected at which step) or the
+    fin-derived status; IT rows get no case_* keys."""
+    monkeypatch.setattr(fa.fin_repo, "today_bkk", lambda: date(2026, 12, 19))
+    adv = NS(form_code="ADV", form_type=fa.ADVANCE_FORM_TYPE)
+    rejected = NS(id=1, form=adv, status_approve="Rejected")
+    closed = NS(id=2, form=adv, status_approve="Approved")
+    it_row = NS(id=3, form=NS(form_code="IT"), status_approve="Approved")
+    fins = [NS(submission_id=2, fin_status="CLOSED", clear_due_date=None)]
+    rej_log = NS(submission_id=1, level_no=4, remark="ขอกรอก Event details เพิ่ม", action_at=datetime(2026, 11, 26))
+    rejecter = NS(employee_id="E4", firstname="วรกมล", lastname="ศ")
+    queries = iter([_Q(fins, []), _Q([(rej_log, rejecter)], [])])
+    db = NS(query=lambda *e: next(queries))
+
+    out = fa._advance_case_states(db, [rejected, closed, it_row])
+    assert out[1]["case_status"] == L.REJECTED and out[1]["case_status_label"] == "ไม่อนุมัติ"
+    assert out[1]["case_rejection"] == {"level_no": 4, "by_employee_id": "E4", "by_name": "วรกมล ศ",
+                                        "remark": "ขอกรอก Event details เพิ่ม", "action_at": datetime(2026, 11, 26)}
+    assert out[2]["case_status"] == L.CLOSED and "case_rejection" not in out[2]
+    assert 3 not in out
+
+
+def test_history_case_state_skips_queries_without_advance_rows():
+    db = NS(query=lambda *e: (_ for _ in ()).throw(AssertionError("no query expected")))
+    assert fa._advance_case_states(db, [NS(id=1, form=NS(form_code="IT"), status_approve="Approved")]) == {}
