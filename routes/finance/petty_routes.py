@@ -433,6 +433,9 @@ def get_claim(form_id: str, employee_id: Optional[str] = None, db: Session = Dep
         raise HTTPException(status_code=404, detail="ไม่พบใบเบิก")
     body = _out(db, claim)
     body["logs"] = _claim_logs(db, claim)
+    # เลขรอบเคลียร์ไว้พิมพ์บนใบสำคัญจ่าย (ผู้ใช้สั่ง 21/12/2026) · ยังไม่เข้ารอบ = None
+    batch = repo.get_round(db, claim.batch_id) if claim.batch_id else None
+    body["batch_no"] = batch.batch_no if batch is not None else None
     if employee_id:
         body["can_head_approve"] = ((claim.status == L.PENDING_HEAD and _may_head_approve(db, claim, employee_id))
                                     or (claim.status in L.EXEC_STATUSES and _may_exec_approve(db, claim, employee_id)))
