@@ -1027,6 +1027,61 @@ class TestDeptCanFixReturned:
         assert exc.value.status_code == 403
 
 
+class TestSentBackEditAfterPayment:
+    """ผู้ใช้สั่ง 21/12/2026: ใบที่บัญชีส่งกลับ แก้รายการได้ · ยอดเท่าเดิม → ตรงกลับบัญชี
+    · ยอดเปลี่ยน → อนุมัติใหม่ตาม TOA (เงินที่โอนไปไม่ตรงแล้ว) แล้วกลับเข้ารอบเดิม · จ่ายแล้วยกเลิกไม่ได้"""
+
+    @pytest.fixture
+    def sent_back(self, db_session, claim, sent_round, monkeypatch):
+        monkeypatch.setattr(R, "_holder_covers", lambda *a, **k: True)
+        R.clear_approve_round(sent_round["id"], RoundActionIn(employee_id="600100"), db_session)
+        R.review_claim(claim.form_id, ReviewIn(employee_id="80001", action="SEND_BACK", remark="ยอดผิด"), db_session)
+        db_session.refresh(claim)
+        assert claim.status == L.SENT_BACK
+        return claim
+
+    def _edit(self, db_session, claim, claim_payload, items):
+        return R.update_claim(claim.form_id, ClaimIn(**claim_payload(), items=items), db_session)
+
+    def test_same_total_goes_straight_back_to_accounting(self, db_session, sent_back, claim_payload, weigh_items):
+        out = self._edit(db_session, sent_back, claim_payload, list(reversed(weigh_items)))
+        assert out["status"] == L.AWAITING_REVIEW
+        assert repo.claim_logs(db_session, sent_back.id)[-1].action == "RESUBMIT_ACC"
+
+    def test_changed_total_goes_back_to_the_holder_and_stays_in_the_round(
+            self, db_session, sent_back, sent_round, claim_payload, weigh_items):
+        out = self._edit(db_session, sent_back, claim_payload, weigh_items[:3])
+        assert out["status"] == L.PENDING_APPROVAL and out["amount"] == 300
+        assert out["batch_id"] == sent_round["id"]
+        last = repo.claim_logs(db_session, sent_back.id)[-1]
+        assert last.action == "RESUBMIT_REAPPROVE" and last.changes["paid_amount"] == "1640.00"
+        assert last.remark == "จ่ายไปแล้ว 1,640.00 → ยอดใหม่ 300.00 บาท"
+        assert repo.petty_committed(db_session, "12345") == 300  # จ่ายไปแล้ว ยังกินยอดระหว่างรออนุมัติ
+        assert R.get_round(sent_round["id"], employee_id=None, db=db_session)["status"] == "AWAITING_REVIEW"
+
+    def test_holder_approves_the_new_amount_and_it_rejoins_the_round(
+            self, db_session, sent_back, sent_round, claim_payload, weigh_items):
+        self._edit(db_session, sent_back, claim_payload, weigh_items[:3])
+        out = _approve(db_session, sent_back)
+        assert out["status"] == L.AWAITING_REVIEW and out["batch_id"] == sent_round["id"]
+        assert [lg.action for lg in repo.claim_logs(db_session, sent_back.id)][-2:] == ["APPROVE", "BACK_TO_ROUND"]
+        R.review_claim(sent_back.form_id, ReviewIn(employee_id="80001", action="PASS"), db_session)
+        rnd = R.get_round(sent_round["id"], employee_id=None, db=db_session)
+        assert rnd["status"] == "REVIEWED"
+        out = R.voucher_round(sent_round["id"], VoucherIn(employee_id="80001", voucher_date="2026-10-29"), db_session)
+        assert out["total_amount"] == 300
+
+    def test_a_paid_claim_cannot_be_cancelled_even_after_the_holder_returns_it(
+            self, db_session, sent_back, claim_payload, weigh_items):
+        from schemas.finance_petty_schema import ReturnIn
+        self._edit(db_session, sent_back, claim_payload, weigh_items[:3])
+        R.return_claim(sent_back.form_id, ReturnIn(employee_id="12345", reason="แนบสลิปส่วนต่าง"), db=db_session)
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="ไม่เบิกแล้ว"), db_session)
+        assert exc.value.status_code == 409
+        assert R.get_claim(sent_back.form_id, employee_id="680043", db=db_session)["can_org_cancel"] is False
+
+
 class TestTheNumberIsTheOnlyNumber:
     def test_the_detail_response_has_no_project_code(self, db_session, claim):
         body = R.get_claim(claim.form_id, db=db_session)

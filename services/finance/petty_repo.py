@@ -75,7 +75,7 @@ def update_fund(db: Session, fund_id: int, payload: dict, actor: str) -> FinPett
 from datetime import date, date as _date  # noqa: E402
 from decimal import Decimal  # noqa: E402
 
-from sqlalchemy import func, or_, text  # noqa: E402
+from sqlalchemy import and_, func, or_, text  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
 
 from models.finance_petty_model import FinPettyClaim, FinPettyClaimItem, FinPettyLog  # noqa: E402
@@ -273,13 +273,14 @@ def update_draft(db: Session, claim: FinPettyClaim, payload: dict, items: list[d
     """แก้ได้ตอนรออนุมัติ ถูกตีกลับ หรือถูกบัญชีตีกลับ
 
     ใบที่บัญชีตีกลับ แก้แล้วส่งตรงกลับบัญชี ไม่ต้องอนุมัติใหม่ (ผู้ใช้สั่ง 29/10/2026)
+    · ยกเว้นยอดเปลี่ยน → route ส่ง next_status มา ใบอนุมัติใหม่ตาม TOA แต่ยังอยู่ในรอบเดิม (ผู้ใช้สั่ง 21/12/2026)
     ที่เหลือกลับไปเริ่มอนุมัติใหม่ แม้หัวหน้าอนุมัติไปแล้ว เพราะยอด/รายการอาจเปลี่ยน (flow v3)
     next_status = จุดเริ่มใหม่ที่ route ตัดสินจาก TOA (รอหัวหน้า หรือรอเจ้าของเงินสดเลย) — ไม่ส่ง = รอหัวหน้า
     """
     if claim.status not in _EDITABLE:
         raise L.PettyRuleError(
             f"แก้ไขไม่ได้ ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} แล้ว", 409)
-    if claim.status == L.SENT_BACK:
+    if claim.status == L.SENT_BACK and next_status is None:
         for key, value in payload.items():
             setattr(claim, key, value)
         if items:
@@ -291,6 +292,8 @@ def update_draft(db: Session, claim: FinPettyClaim, payload: dict, items: list[d
         db.refresh(claim)
         return claim
     was_returned = claim.status == "RETURNED"
+    was_sent_back = claim.status == L.SENT_BACK
+    paid_amount = claim.amount
     for key, value in payload.items():
         setattr(claim, key, value)
     if items:
@@ -307,7 +310,12 @@ def update_draft(db: Session, claim: FinPettyClaim, payload: dict, items: list[d
         changes.update({"from": before, "to": target})
     if target == L.PENDING_APPROVAL:
         changes["head_skipped"] = "TOA"
-    log(db, claim.id, "RESUBMIT" if was_returned else "UPDATE", actor, changes=changes)
+    remark = None
+    if was_sent_back:
+        changes["paid_amount"] = str(paid_amount)
+        remark = f"จ่ายไปแล้ว {Decimal(str(paid_amount)):,.2f} → ยอดใหม่ {Decimal(str(claim.amount)):,.2f} บาท"
+    action = "RESUBMIT_REAPPROVE" if was_sent_back else "RESUBMIT" if was_returned else "UPDATE"
+    log(db, claim.id, action, actor, changes=changes, remark=remark)
     db.commit()
     db.refresh(claim)
     return claim
@@ -322,6 +330,8 @@ from models.finance_petty_model import FinPettyBatch  # noqa: E402
 OUTSTANDING_FIN_STATUSES = ("PAID", "CLEARING_SUBMITTED", "SENT_BACK")
 # สถานะที่ถือเงินไว้ของ petty: ตั้งแต่เจ้าของเงินสดจ่ายออกไป จนการเงินทำจ่ายคืนทั้งรอบ
 COMMITTED_STATUSES = ("APPROVED", "CLEAR_PENDING", "AWAITING_REVIEW", "SENT_BACK", "REVIEWED")
+# ใบที่บัญชีส่งกลับแล้วแก้ยอด กลับไปอนุมัติใหม่ (21/12/2026) — เงินจ่ายไปแล้ว ยังกินยอดอยู่ระหว่างรออนุมัติ
+REAPPROVAL_STATUSES = ("PENDING_HEAD", "PENDING_DIV_MGR", "PENDING_PATH_EXEC", "PENDING_APPROVAL", "RETURNED")
 
 _ZERO = Decimal("0.00")
 
@@ -341,11 +351,14 @@ def advance_outstanding(db: Session, employee_id: str) -> Decimal:
 
 
 def petty_committed(db: Session, employee_id: str) -> Decimal:
-    """ยอดที่ใบ petty ของกองทุนที่คนนี้ถือกินไว้อยู่"""
+    """ยอดที่ใบ petty ของกองทุนที่คนนี้ถือกินไว้อยู่
+    · ใบที่จ่ายไปแล้วแต่กลับไปอนุมัติใหม่เพราะแก้ยอด (approved_at มีค่า) ยังกินยอดอยู่"""
     total = (db.query(func.coalesce(func.sum(FinPettyClaim.amount), 0))
              .join(FinPettyFund, FinPettyFund.id == FinPettyClaim.fund_id)
              .filter(FinPettyFund.holder_employee_id == employee_id,
-                     FinPettyClaim.status.in_(COMMITTED_STATUSES))
+                     or_(FinPettyClaim.status.in_(COMMITTED_STATUSES),
+                         and_(FinPettyClaim.approved_at.isnot(None),
+                              FinPettyClaim.status.in_(REAPPROVAL_STATUSES))))
              .scalar())
     return Decimal(str(total or 0)).quantize(Decimal("0.01"))
 
@@ -630,6 +643,19 @@ def edit_doc_numbers(db: Session, batch: FinPettyBatch, actor: str, wanted: dict
                                changes=changes, remark=remark, created_at=now))
     db.refresh(batch)
     return batch
+
+
+def rejoin_round(db: Session, claim: FinPettyClaim, actor: str) -> FinPettyClaim:
+    """ใบที่บัญชีส่งกลับแล้วแก้ยอด (ผู้ใช้สั่ง 21/12/2026): เจ้าของเงินสดอนุมัติยอดใหม่แล้ว → กลับไปรอบัญชีตรวจในรอบเดิม
+    ทางเดียวที่ APPROVED ไป AWAITING_REVIEW ได้ — ใบต้องยังอยู่ในรอบที่บัญชีตรวจอยู่ ไม่งั้นต้องจัดรอบตามปกติ
+    (ALLOWED ไม่เปิดทางนี้ทั่วไป กันใบข้ามหัวหน้าอนุมัติเคลียร์) · ไม่ commit ให้ผู้เรียก commit พร้อมการอนุมัติ"""
+    batch = get_round(db, claim.batch_id) if claim.batch_id is not None else None
+    if claim.status != L.APPROVED or batch is None or batch.status != L.BATCH_AWAITING_REVIEW:
+        raise L.PettyRuleError(f"ใบ {claim.form_id} กลับเข้ารอบเดิมไม่ได้ (รอบไม่ได้อยู่ที่บัญชีตรวจแล้ว)", 409)
+    claim.status = L.AWAITING_REVIEW
+    log(db, claim.id, "BACK_TO_ROUND", actor, changes={"from": L.APPROVED, "to": L.AWAITING_REVIEW},
+        remark=batch.batch_no)
+    return claim
 
 
 def claim_logs(db: Session, claim_id: int) -> list[FinPettyLog]:

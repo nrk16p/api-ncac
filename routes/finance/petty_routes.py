@@ -439,7 +439,8 @@ def get_claim(form_id: str, employee_id: Optional[str] = None, db: Session = Dep
         body["can_team_view"] = _is_team_viewer(db, claim, employee_id)
         body["can_dept_view"] = _is_dept_viewer(db, claim, employee_id)
         body["can_dept_fix"] = claim.status in L.DEPT_FIXABLE and _is_dept_viewer(db, claim, employee_id)
-        body["can_org_cancel"] = L.is_org_admin(employee_id) and claim.status in L.ORG_CANCELLABLE
+        body["can_org_cancel"] = (L.is_org_admin(employee_id) and claim.status in L.ORG_CANCELLABLE
+                                  and claim.approved_at is None)
     return body
 
 
@@ -755,7 +756,9 @@ def update_claim(form_id: str, payload: ClaimIn, db: Session = Depends(get_db), 
     _check_claim_rules(claim.expense_type, items)
     before = claim.status
     next_status = None
-    if claim.status != L.SENT_BACK:
+    # บัญชีส่งกลับ (จ่ายเงินไปแล้ว): ยอดเท่าเดิม → ส่งตรงกลับบัญชี · ยอดเปลี่ยน → อนุมัติใหม่ตาม TOA ก่อน
+    # เพราะเงินที่โอนไปแล้วไม่ตรงกับยอดใหม่ (ผู้ใช้สั่ง 21/12/2026) · ใบยังอยู่ในรอบเดิม อนุมัติแล้วกลับเข้ารอบ
+    if claim.status != L.SENT_BACK or L.claim_total(items) != Decimal(str(claim.amount or 0)).quantize(Decimal("0.01")):
         next_status = _initial_status(db, claim.created_by, _holder_of(db, claim), L.claim_total(items),
                                       claim.expense_type)
     try:
@@ -814,7 +817,13 @@ def approve_claim(form_id: str, payload: ApproveIn, db: Session = Depends(get_db
         if head_skipped:
             repo.set_status(db, claim, L.PENDING_APPROVAL, payload.employee_id, "HEAD_SKIP_TOA", commit=False,
                             log_extra={"head_skipped": "TOA"})
-        out = repo.set_status(db, claim, L.APPROVED, payload.employee_id, "APPROVE", fields=fields)
+        out = repo.set_status(db, claim, L.APPROVED, payload.employee_id, "APPROVE", fields=fields,
+                              commit=claim.batch_id is None)
+        if out.batch_id is not None:
+            # ใบที่บัญชีส่งกลับแล้วแก้ยอด (21/12/2026): อนุมัติยอดใหม่แล้วกลับเข้ารอบเดิมที่บัญชีตรวจอยู่ ไม่ต้องจัดรอบใหม่
+            out = repo.rejoin_round(db, out, payload.employee_id)
+            db.commit()
+            db.refresh(out)
     except L.PettyRuleError as exc:
         db.rollback()
         raise _rule_error(exc)
@@ -853,6 +862,8 @@ def cancel_claim(form_id: str, payload: CancelIn, db: Session = Depends(get_db))
     ใบที่ถึงหัวหน้า/เจ้าของเงินสดแล้ว ต้องให้เขาตีกลับก่อน · ยกเลิกแล้วจบใบ แก้/ส่งใหม่ไม่ได้
     ผู้ดูแลทั้งองค์กร (ผู้ใช้สั่ง 9/12/2026) ยกเลิกใบของใครก็ได้ที่ยังไม่จ่ายเงิน (L.ORG_CANCELLABLE)"""
     claim = _claim_or_404(db, form_id)
+    if claim.approved_at is not None:  # เคยอนุมัติจ่ายแล้ว (บัญชีส่งกลับแล้วแก้ยอด) เงินออกไปแล้ว ต้องเคลียร์ตามรอบ
+        raise HTTPException(status_code=409, detail="ใบนี้เจ้าของเงินสดจ่ายเงินไปแล้ว ยกเลิกไม่ได้ ต้องเคลียร์ตามรอบ")
     if L.is_org_admin(payload.employee_id):
         if claim.status not in L.ORG_CANCELLABLE:
             raise HTTPException(status_code=409, detail=(

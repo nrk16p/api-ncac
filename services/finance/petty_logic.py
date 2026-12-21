@@ -101,10 +101,11 @@ ALLOWED = {
     PENDING_PATH_EXEC: (PENDING_APPROVAL, RETURNED, CANCELLED),
     PENDING_APPROVAL: (APPROVED, RETURNED, CANCELLED),
     RETURNED: (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, CANCELLED),  # ส่งใหม่: TOA ให้เจ้าของเงินสดอนุมัติเองได้ → ข้ามหัวหน้า · หรือผู้เปิดยกเลิก
-    APPROVED: (CLEAR_PENDING,),
+    APPROVED: (CLEAR_PENDING,),  # ใบที่อนุมัติใหม่หลังแก้ยอดกลับเข้ารอบเดิมผ่าน petty_repo.rejoin_round เท่านั้น
     CLEAR_PENDING: (AWAITING_REVIEW, APPROVED),  # หัวหน้าไม่อนุมัติ → กลับไปให้เจ้าของเงินสดจัดรอบใหม่
     AWAITING_REVIEW: (REVIEWED, SENT_BACK),
-    SENT_BACK: (AWAITING_REVIEW,),
+    # บัญชีส่งกลับ: ยอดเท่าเดิม → ส่งตรงกลับบัญชี · ยอดเปลี่ยน → อนุมัติใหม่ตาม TOA ก่อน (ผู้ใช้สั่ง 21/12/2026)
+    SENT_BACK: (AWAITING_REVIEW, PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL),
     REVIEWED: (CLOSED,),
     CLOSED: (),
     CANCELLED: (),
