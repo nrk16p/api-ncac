@@ -1327,8 +1327,8 @@ def voucher_round(batch_id: int, payload: VoucherIn, db: Session = Depends(get_d
 
 
 def _require_pay_line(db: Session, employee_id: str) -> None:
-    """ทำจ่ายรอบ = สิทธิ์ pay ของ Advance (แผนกการเงิน สายจ่าย) · ผู้ดูแลทดสอบ/superadmin ผ่าน"""
-    if _is_super(employee_id) or perms.is_superadmin(employee_id):
+    """ทำจ่ายรอบ = สิทธิ์ pay ของ Advance (แผนกการเงิน สายจ่าย) · ผู้ดูแลทดสอบ/superadmin/L.PAY_EMPLOYEE_IDS ผ่าน"""
+    if _is_super(employee_id) or perms.is_superadmin(employee_id) or str(employee_id) in L.PAY_EMPLOYEE_IDS:
         return
     user = repo.user_row(db, employee_id)
     if user is None or not perms.allowed(perms.PERM_PAY, employee_id, user.department_id, perms.position_text(user)):

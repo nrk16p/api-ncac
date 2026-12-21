@@ -45,6 +45,9 @@ NOT_HEAD_PASSED = (PENDING_HEAD, *EXEC_STATUSES)
 # ผู้ดูแลทั้งองค์กร (ผู้ใช้สั่ง 9/12/2026): เห็นใบทุกคนทุกแผนก + ยกเลิกใบที่ยังไม่จ่ายเงินได้
 # FE ต้องตรงกับ PETTY_ORG_ADMIN_IDS ใน menaIT lib/finance/petty-access.ts
 ORG_ADMIN_IDS = frozenset({"680043", "680103", "670108"})
+# ทำจ่ายรอบเงินสดย่อย (เลขที่ทำจ่าย วันที่โอน สลิป) ได้เหมือนการเงินสายจ่าย แม้อยู่แผนกบัญชี (ผู้ใช้สั่ง 21/12/2026)
+# เฉพาะเงินสดย่อย ไม่ใช่ Advance · FE ต้องตรงกับ PETTY_PAY_IDS ใน menaIT lib/finance/petty-access.ts
+PAY_EMPLOYEE_IDS = frozenset({"680103"})
 # ยังไม่จ่ายเงิน = ยกเลิกได้ไม่กระทบยอดเงินสด · อนุมัติจ่ายแล้วต้องเคลียร์ตามรอบ ยกเลิกไม่ได้
 ORG_CANCELLABLE = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, RETURNED)
 # ใบตีกลับ/บัญชีส่งกลับ คนแผนกเดียวกับผู้เปิดใบแก้และส่งแทนกันได้ (ผู้ใช้สั่ง 16/12/2026) · ยกเลิกยังเป็นของผู้เปิดใบ
