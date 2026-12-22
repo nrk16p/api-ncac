@@ -920,15 +920,44 @@ def _alert_text(db: Session, pairs) -> str:
     return L.cancel_alert_text(_alert_rows(db, pairs))
 
 
-@router.get("/cancel-alerts")
-def list_cancel_alerts(employee_id: str, db: Session = Depends(get_db)):
-    """ใบที่ยกเลิกหลังถึงบัญชี 30 วันล่าสุด (ผู้ใช้สั่ง 22/12/2026) — กระดิ่งหน้างานเงินสดย่อยของบัญชี
-    แจ้งอย่างเดียว ไม่มีรับทราบ · ฝ่ายบัญชี/การเงินเท่านั้น"""
+# action ที่ remark เก็บเลขรอบ ไม่ใช่ข้อความของคน
+_BATCH_REMARK_ACTIONS = ("SUBMIT_ROUND", "CLEAR_APPROVE", "VOUCHER", "PAY_CLOSE")
+
+
+@router.get("/activity")
+def petty_activity(employee_id: str, db: Session = Depends(get_db)):
+    """ความเคลื่อนไหวของใบที่เข้ารอบเคลียร์แล้ว 30 วันล่าสุด (ผู้ใช้สั่ง 22/12/2026) — กระดิ่งหน้างานเงินสดย่อยของบัญชี
+    ทุก action ทุกคน · ทำพร้อมกันทั้งรอบ (action+คน+เวลาเดียวกัน) รวมเป็นแถวเดียว · แจ้งอย่างเดียว · ฝ่ายบัญชี/การเงินเท่านั้น"""
     _finance_only(db, employee_id)
-    rows = _alert_rows(db, repo.list_cancel_alerts(db))
-    for r in rows:
-        r["cancelled_at"] = r["cancelled_at"].isoformat() if r["cancelled_at"] else None
-    return {"items": rows}
+    pairs = repo.petty_activity(db)
+    rounds = repo.batch_nos(db, [c.batch_id for _, c in pairs])
+    groups: dict[tuple, dict] = {}
+    for lg, c in pairs:
+        key = (lg.action, lg.action_by, lg.created_at)
+        changes = lg.changes or {}
+        batch_no = (changes.get("batch_no") or (lg.remark if lg.action in _BATCH_REMARK_ACTIONS else None)
+                    or rounds.get(c.batch_id))
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {
+                "key": f"{lg.action}|{lg.action_by or ''}|{_iso(lg.created_at)}",
+                "action": lg.action, "actor": lg.action_by, "at": _iso(lg.created_at),
+                "batch_no": batch_no, "form_ids": [], "amount": 0.0,
+                "remark": None if lg.action in _BATCH_REMARK_ACTIONS else lg.remark,
+            }
+        if c.form_id not in g["form_ids"]:
+            g["form_ids"].append(c.form_id)
+            g["amount"] += float(c.amount or 0)
+        g["batch_no"] = g["batch_no"] or batch_no
+    items = list(groups.values())[:ACTIVITY_ITEM_CAP]
+    names = repo.employee_names(db, [i["actor"] for i in items if i["actor"]])
+    for i in items:
+        i["actor_name"] = names.get(i["actor"]) if i["actor"] else None
+        i["count"] = len(i["form_ids"])
+    return {"items": items}
+
+
+ACTIVITY_ITEM_CAP = 300
 
 
 def _finance_only(db: Session, employee_id: Optional[str]) -> str:

@@ -577,7 +577,7 @@ def clear_reject_round(db: Session, batch: FinPettyBatch, actor: str, reason: st
         batch.clear_reject_reason = reason
         for claim in round_claims(db, batch.id):
             set_status(db, claim, L.APPROVED, actor, "CLEAR_REJECT", fields={"batch_id": None}, remark=reason,
-                       commit=False)
+                       log_extra={"batch_no": batch.batch_no}, commit=False)
     db.refresh(batch)
     return batch
 
@@ -677,23 +677,29 @@ def cancel_claim(db: Session, claim: FinPettyClaim, actor: str, reason: str) -> 
     return out
 
 
-CANCEL_ALERT_CAP = 200
-CANCEL_ALERT_DAYS = 30
+ACTIVITY_DAYS = 30
+ACTIVITY_LOG_CAP = 2000  # แถว log ก่อนรวมกลุ่ม — รอบละหลายสิบใบ 30 วันยังไม่ถึง
 
 
-def list_cancel_alerts(db: Session, days: int = CANCEL_ALERT_DAYS) -> list[tuple[FinPettyClaim, Optional[FinPettyLog]]]:
-    """ใบที่ยกเลิกหลังถึงบัญชีในช่วง days วันล่าสุด ใหม่สุดก่อน คู่กับ log CANCEL (เหตุผล/คนกด/เลขรอบเดิม)
-    แจ้งอย่างเดียว ไม่มีรับทราบ (ผู้ใช้สั่ง 22/12/2026) — หน้าเว็บจำเองว่าเปิดอ่านถึงไหนแล้ว"""
+def petty_activity(db: Session, days: int = ACTIVITY_DAYS) -> list[tuple[FinPettyLog, FinPettyClaim]]:
+    """ความเคลื่อนไหวของใบที่เข้ารอบเคลียร์แล้ว (ผู้ใช้สั่ง 22/12/2026) — ทุก log ตั้งแต่ใบถูกส่งเคลียร์ครั้งแรก
+    ทุกคนรวมฝ่ายบัญชี · ใหม่สุดก่อน · route รวมแถวที่ทำพร้อมกันทั้งรอบ (action+คน+เวลาเดียวกัน) เป็นแถวเดียว"""
     since = datetime.now(timezone.utc) - timedelta(days=days)
-    claims = (db.query(FinPettyClaim).filter(FinPettyClaim.cancel_alert_at >= since)
-              .order_by(FinPettyClaim.cancel_alert_at.desc()).limit(CANCEL_ALERT_CAP).all())
-    if not claims:
-        return []
-    logs = (db.query(FinPettyLog).filter(FinPettyLog.claim_id.in_([c.id for c in claims]),
-                                          FinPettyLog.action == "CANCEL")
-            .order_by(FinPettyLog.created_at, FinPettyLog.id).all())
-    last = {lg.claim_id: lg for lg in logs}
-    return [(c, last.get(c.id)) for c in claims]
+    first_submit = (db.query(FinPettyLog.claim_id.label("claim_id"), func.min(FinPettyLog.id).label("first_id"))
+                    .filter(FinPettyLog.action == "SUBMIT_ROUND").group_by(FinPettyLog.claim_id).subquery())
+    return (db.query(FinPettyLog, FinPettyClaim)
+            .join(FinPettyClaim, FinPettyClaim.id == FinPettyLog.claim_id)
+            .join(first_submit, first_submit.c.claim_id == FinPettyLog.claim_id)
+            .filter(FinPettyLog.id >= first_submit.c.first_id, FinPettyLog.created_at >= since)  # id เรียงตามที่ลงจริง
+            .order_by(FinPettyLog.created_at.desc(), FinPettyLog.id.desc())
+            .limit(ACTIVITY_LOG_CAP).all())
+
+
+def batch_nos(db: Session, batch_ids) -> dict[int, str]:
+    ids = {i for i in batch_ids if i is not None}
+    if not ids:
+        return {}
+    return dict(db.query(FinPettyBatch.id, FinPettyBatch.batch_no).filter(FinPettyBatch.id.in_(ids)).all())
 
 
 def rejoin_round(db: Session, claim: FinPettyClaim, actor: str) -> FinPettyClaim:

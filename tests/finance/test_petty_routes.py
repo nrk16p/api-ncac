@@ -1133,25 +1133,30 @@ class TestCancelWhenAccountingSendsBack:
         assert text.startswith("แจ้งยกเลิกใบเงินสดย่อย\n\n" + sent_back.form_id + " ยอด 1,640.00 บาท")
         assert f"รอบ {sent_round['batch_no']}" in text and "เหตุผล: DD ไม่มีเดือน 12" in text
 
-    def test_accounting_sees_the_alert_no_ack_needed(self, db_session, sent_back, monkeypatch):
+    def test_activity_feed_shows_every_action_once_the_claim_is_in_a_round(self, db_session, sent_back, sent_round, monkeypatch):
         monkeypatch.setattr(R, "_is_finance_staff", lambda db, eid: eid == "80001")
         R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="ไม่เบิกแล้ว"), db_session)
-        items = R.list_cancel_alerts(employee_id="80001", db=db_session)["items"]
-        assert [i["form_id"] for i in items] == [sent_back.form_id]
-        assert items[0]["reason"] == "ไม่เบิกแล้ว" and items[0]["cancelled_by"] == "55555" and items[0]["cancelled_at"]
-        assert "ack_at" not in items[0]
+        items = R.petty_activity(employee_id="80001", db=db_session)["items"]
+        actions = [i["action"] for i in items]
+        # ใหม่สุดก่อน · รวมของบัญชีด้วย (ตีกลับ) · ส่งเคลียร์เป็นต้นไป ไม่มีเปิดใบ/อนุมัติจ่ายก่อนเข้ารอบ
+        assert actions[0] == "CANCEL" and "SEND_BACK" in actions and "SUBMIT_ROUND" in actions
+        assert "CREATE" not in actions and "APPROVE" not in actions
+        cancel = items[0]
+        assert cancel["actor"] == "55555" and cancel["remark"] == "ไม่เบิกแล้ว" and cancel["form_ids"] == [sent_back.form_id]
+        assert cancel["batch_no"] == sent_round["batch_no"] and cancel["count"] == 1 and cancel["amount"] == 1640
+        submit = next(i for i in items if i["action"] == "SUBMIT_ROUND")
+        assert submit["batch_no"] == sent_round["batch_no"] and submit["remark"] is None
 
-    def test_old_alerts_drop_off_after_30_days(self, db_session, sent_back, monkeypatch):
+    def test_old_activity_drops_off_after_30_days(self, db_session, sent_back, monkeypatch):
         monkeypatch.setattr(R, "_is_finance_staff", lambda db, eid: True)
-        R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="x"), db_session)
-        sent_back.cancel_alert_at = datetime.now(timezone.utc) - timedelta(days=31)
+        db_session.query(repo.FinPettyLog).update({"created_at": datetime.now(timezone.utc) - timedelta(days=31)})
         db_session.flush()
-        assert R.list_cancel_alerts(employee_id="80001", db=db_session)["items"] == []
+        assert R.petty_activity(employee_id="80001", db=db_session)["items"] == []
 
-    def test_only_accounting_reads_alerts(self, db_session, sent_back, monkeypatch):
+    def test_only_accounting_reads_activity(self, db_session, sent_back, monkeypatch):
         monkeypatch.setattr(R, "_is_finance_staff", lambda db, eid: False)
         with pytest.raises(HTTPException) as exc:
-            R.list_cancel_alerts(employee_id="55555", db=db_session)
+            R.petty_activity(employee_id="55555", db=db_session)
         assert exc.value.status_code == 403
 
     def test_org_admin_sees_the_button_and_can_cancel(self, db_session, sent_back):
