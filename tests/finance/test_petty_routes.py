@@ -1100,6 +1100,109 @@ class TestSentBackEditAfterPayment:
         assert R.get_claim(sent_back.form_id, employee_id="680043", db=db_session)["can_org_cancel"] is False
 
 
+class TestReturnAfterClearReject:
+    """ผู้ใช้สั่ง 22/12/2026: หัวหน้าไม่อนุมัติเคลียร์ → เจ้าของเงินสดตีกลับผู้ขอเบิกต่อได้ (จ่ายเงินไปแล้ว)
+    · ยอดเท่าเดิม → กลับไปรอส่งเคลียร์ · ยอดเปลี่ยน → อนุมัติใหม่ · หรือยกเลิก ยอดคืนกองทุน"""
+
+    @pytest.fixture
+    def rejected(self, db_session, claim, sent_round, monkeypatch):
+        monkeypatch.setattr(R, "_holder_covers", lambda *a, **k: True)
+        R.clear_reject_round(sent_round["id"], RoundRejectIn(employee_id="600100", reason="บิลไม่ครบ"), db_session)
+        db_session.refresh(claim)
+        assert claim.status == L.APPROVED and claim.batch_id is None
+        return claim
+
+    @pytest.fixture
+    def returned(self, db_session, rejected):
+        self._return(db_session, rejected)
+        return rejected
+
+    def _return(self, db_session, claim, by="12345"):
+        from schemas.finance_petty_schema import ReturnIn
+        return R.return_claim(claim.form_id, ReturnIn(employee_id=by, reason="บิลไม่ครบ"), db=db_session)
+
+    def _edit(self, db_session, claim, claim_payload, items):
+        return R.update_claim(claim.form_id, ClaimIn(**claim_payload(), items=items), db_session)
+
+    def test_only_the_holder_returns_it_and_the_money_stays_held(self, db_session, rejected):
+        for other in ("55555", "600100"):
+            with pytest.raises(HTTPException) as exc:
+                self._return(db_session, rejected, by=other)
+            assert exc.value.status_code == 403
+        out = self._return(db_session, rejected)
+        assert out["status"] == L.RETURNED and out["return_reason"] == "บิลไม่ครบ"
+        assert repo.claim_logs(db_session, rejected.id)[-1].action == "CLEAR_RETURN"
+        assert repo.petty_committed(db_session, "12345") == 1640
+        got = R.get_claim(rejected.form_id, employee_id="55555", db=db_session)
+        assert got["returned_after_pay"] is True and got["can_cancel"] is True
+
+    def test_a_claim_in_a_round_cannot_be_returned(self, db_session, claim, sent_round):
+        with pytest.raises(HTTPException) as exc:
+            self._return(db_session, claim)
+        assert exc.value.status_code == 409
+
+    def test_same_total_waits_for_clearing_again_and_joins_a_new_round(
+            self, db_session, returned, claim_payload, weigh_items):
+        out = self._edit(db_session, returned, claim_payload, list(reversed(weigh_items)))
+        assert out["status"] == L.APPROVED and out["approved_by"] == "12345"
+        assert repo.claim_logs(db_session, returned.id)[-1].action == "RESUBMIT_HOLDER"
+        R.set_claim_dd(returned.form_id, DdIn(employee_id="12345", dd_no="LBDD26090931"), db_session)
+        assert R.create_round(_round_in(returned), db_session)["claims"][0]["form_id"] == returned.form_id
+
+    def test_changed_total_is_approved_again_then_waits_for_clearing(
+            self, db_session, returned, claim_payload, weigh_items):
+        out = self._edit(db_session, returned, claim_payload, weigh_items[:3])
+        assert out["status"] == L.PENDING_APPROVAL
+        last = repo.claim_logs(db_session, returned.id)[-1]
+        assert last.action == "RESUBMIT_REAPPROVE" and last.changes["paid_amount"] == "1640.00"
+        assert _approve(db_session, returned)["status"] == L.APPROVED
+
+    def test_an_unapproved_new_total_cannot_take_the_shortcut(self, db_session, returned, claim_payload, weigh_items):
+        self._edit(db_session, returned, claim_payload, weigh_items[:3])
+        self._return(db_session, returned)  # ตีกลับระหว่างอนุมัติยอดใหม่
+        assert R.get_claim(returned.form_id, employee_id="55555", db=db_session)["returned_after_pay"] is False
+        assert self._edit(db_session, returned, claim_payload, weigh_items[:3])["status"] == L.PENDING_APPROVAL
+
+    def test_paid_amount_is_what_left_the_fund_until_the_new_total_is_approved(
+            self, db_session, returned, claim_payload, weigh_items):
+        def paid():
+            return R.get_claim(returned.form_id, employee_id="55555", db=db_session)["paid_amount"]
+        assert paid() == 1640
+        self._edit(db_session, returned, claim_payload, weigh_items[:3])
+        self._return(db_session, returned)
+        self._edit(db_session, returned, claim_payload, weigh_items[:2])
+        assert paid() == 1640 and float(returned.amount) != 1640
+        _approve(db_session, returned)
+        assert paid() == float(returned.amount)
+
+    def test_the_shortcut_checks_duplicates_with_the_edited_payee(
+            self, db_session, returned, claim_payload, weigh_items, monkeypatch):
+        seen = []
+        monkeypatch.setattr(R, "_block_hard_duplicates", lambda db, header, items: seen.append(header.payee_name))
+        body = {**claim_payload(), "payee_name": "ร้านใหม่"}
+        R.update_claim(returned.form_id, ClaimIn(**body, items=weigh_items), db_session)
+        assert seen == ["ร้านใหม่"]
+
+    def test_opener_cancels_and_the_amount_goes_back_to_the_fund(self, db_session, returned):
+        out = R.cancel_claim(returned.form_id, CancelIn(employee_id="55555", reason="ไม่เบิกแล้ว"), db_session)
+        assert out["status"] == L.CANCELLED
+        assert repo.petty_committed(db_session, "12345") == 0
+
+    def test_a_paid_claim_not_returned_still_cannot_be_cancelled(self, db_session, rejected):
+        for who in ("55555", "680043"):
+            with pytest.raises(HTTPException) as exc:
+                R.cancel_claim(rejected.form_id, CancelIn(employee_id=who, reason="x"), db_session)
+            assert exc.value.status_code == 409
+
+    def test_its_rows_still_block_a_duplicate_until_cancelled(self, db_session, returned, weigh_items):
+        def prior():
+            return repo.find_prior_items(db_session, expense_type=returned.expense_type,
+                                         keys=weigh_items[:1], days=7, exclude_claim_id=None)
+        assert prior()
+        R.cancel_claim(returned.form_id, CancelIn(employee_id="55555", reason="ไม่เบิกแล้ว"), db_session)
+        assert not prior()
+
+
 class TestCancelWhenAccountingSendsBack:
     """ผู้ใช้สั่ง 22/12/2026: บัญชีตรวจไม่ผ่าน (SENT_BACK) ยกเลิกได้ ถือว่ายังไม่ได้ทำจ่าย — ใบหลุดจากรอบ ยอดคืนกองทุน"""
 

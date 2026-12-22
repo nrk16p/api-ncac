@@ -136,6 +136,13 @@ def create_claim(db: Session, payload: dict, items: list[dict], actor: str,
     return claim
 
 
+def _counted(excluded=L.NOT_COUNTED):
+    """ใบที่นับเป็นค่าใช้จ่ายจริง · เงินจ่ายไปแล้วนับเสมอแม้ถูกตีกลับมาแก้ (22/12/2026)
+    ไม่งั้นระหว่างรอแก้ ใบอื่นเบิกรายการเดียวกันซ้ำได้"""
+    return or_(FinPettyClaim.status.notin_(excluded),
+               and_(FinPettyClaim.approved_at.isnot(None), FinPettyClaim.status != L.CANCELLED))
+
+
 def payee_month_total(db: Session, payee_name: str, month: str, exclude_claim_id: Optional[int] = None) -> dict:
     """ยอดที่จ่ายให้เจ้านี้ในเดือน (ตามวันที่ขอเบิก ทุกใบที่ไม่ใช่ตีกลับ) — เตือน WHT เมื่อเกิน 1,000/เดือน (ข้อ 13 ผู้ใช้สั่ง 7/11/2026)
     จับคู่ชื่อแบบตัดช่องว่างหัวท้าย ไม่สนตัวพิมพ์ · payee_name ว่าง = 0"""
@@ -148,7 +155,7 @@ def payee_month_total(db: Session, payee_name: str, month: str, exclude_claim_id
     q = (db.query(func.coalesce(func.sum(FinPettyClaim.amount), 0), func.count(FinPettyClaim.id))
          .filter(func.lower(func.trim(FinPettyClaim.payee_name)) == name,
                  FinPettyClaim.expense_date >= start, FinPettyClaim.expense_date < end,
-                 FinPettyClaim.status.notin_(L.NOT_COUNTED)))
+                 _counted()))
     if exclude_claim_id:
         q = q.filter(FinPettyClaim.id != exclude_claim_id)
     total, count = q.one()
@@ -268,31 +275,56 @@ def _all_or_nothing(db: Session):
 _EDITABLE = ("PENDING_HEAD", "PENDING_DIV_MGR", "PENDING_PATH_EXEC", "PENDING_APPROVAL", "RETURNED", "SENT_BACK")
 
 
+def returned_after_pay(db: Session, claim: FinPettyClaim) -> bool:
+    """เจ้าของเงินสดตีกลับใบที่อนุมัติจ่ายแล้ว (CLEAR_RETURN) และยังไม่ได้แก้ส่งมา — ยอดบนใบ = ยอดที่จ่ายจริง
+    ดูการตีกลับครั้งล่าสุด: แก้ยอดแล้วถูกตีกลับระหว่างอนุมัติใหม่ ต้องอนุมัติใหม่ตามปกติ ลัดกลับไม่ได้"""
+    if claim.status != L.RETURNED or claim.approved_at is None or claim.batch_id is not None:
+        return False
+    last = (db.query(FinPettyLog.action)
+            .filter(FinPettyLog.claim_id == claim.id, FinPettyLog.action.like("%RETURN"))
+            .order_by(FinPettyLog.id.desc()).first())
+    return last is not None and last[0] == "CLEAR_RETURN"
+
+
+def paid_amount(db: Session, claim: FinPettyClaim) -> Optional[float]:
+    """ยอดตามบิลที่จ่ายออกไปจริง · None = ยังไม่จ่าย — แก้ยอดแล้วรออนุมัติใหม่ ยอดบนใบไม่ใช่ยอดที่จ่าย"""
+    if claim.approved_at is None:
+        return None
+    last = (db.query(FinPettyLog).filter(FinPettyLog.claim_id == claim.id,
+                                         FinPettyLog.action.in_(("APPROVE", "RESUBMIT_REAPPROVE")))
+            .order_by(FinPettyLog.id.desc()).first())
+    paid = (last.changes or {}).get("paid_amount") if last is not None else None
+    return float(paid if paid is not None else claim.amount)
+
+
 def update_draft(db: Session, claim: FinPettyClaim, payload: dict, items: list[dict],
                  actor: str, next_status: Optional[str] = None) -> FinPettyClaim:
     """แก้ได้ตอนรออนุมัติ ถูกตีกลับ หรือถูกบัญชีตีกลับ
 
     ใบที่บัญชีตีกลับ แก้แล้วส่งตรงกลับบัญชี ไม่ต้องอนุมัติใหม่ (ผู้ใช้สั่ง 29/10/2026)
     · ยกเว้นยอดเปลี่ยน → route ส่ง next_status มา ใบอนุมัติใหม่ตาม TOA แต่ยังอยู่ในรอบเดิม (ผู้ใช้สั่ง 21/12/2026)
+    ใบที่เจ้าของเงินสดตีกลับหลังจ่าย ยอดเท่าเดิม → route ส่ง next_status=APPROVED กลับไปรอส่งเคลียร์เลย (22/12/2026)
     ที่เหลือกลับไปเริ่มอนุมัติใหม่ แม้หัวหน้าอนุมัติไปแล้ว เพราะยอด/รายการอาจเปลี่ยน (flow v3)
     next_status = จุดเริ่มใหม่ที่ route ตัดสินจาก TOA (รอหัวหน้า หรือรอเจ้าของเงินสดเลย) — ไม่ส่ง = รอหัวหน้า
     """
     if claim.status not in _EDITABLE:
         raise L.PettyRuleError(
             f"แก้ไขไม่ได้ ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} แล้ว", 409)
-    if claim.status == L.SENT_BACK and next_status is None:
+    direct = (L.AWAITING_REVIEW, "RESUBMIT_ACC") if claim.status == L.SENT_BACK and next_status is None \
+        else (L.APPROVED, "RESUBMIT_HOLDER") if next_status == L.APPROVED else None
+    if direct is not None:
         for key, value in payload.items():
             setattr(claim, key, value)
         if items:
             replace_items(db, claim.id, items)
             db.refresh(claim)
-        claim.status = L.AWAITING_REVIEW
-        log(db, claim.id, "RESUBMIT_ACC", actor, changes={"amount": str(claim.amount)})
+        claim.status = direct[0]
+        log(db, claim.id, direct[1], actor, changes={"amount": str(claim.amount)})
         db.commit()
         db.refresh(claim)
         return claim
     was_returned = claim.status == "RETURNED"
-    was_sent_back = claim.status == L.SENT_BACK
+    was_paid = claim.status == L.SENT_BACK or returned_after_pay(db, claim)
     paid_amount = claim.amount
     for key, value in payload.items():
         setattr(claim, key, value)
@@ -311,10 +343,10 @@ def update_draft(db: Session, claim: FinPettyClaim, payload: dict, items: list[d
     if target == L.PENDING_APPROVAL:
         changes["head_skipped"] = "TOA"
     remark = None
-    if was_sent_back:
+    if was_paid:
         changes["paid_amount"] = str(paid_amount)
         remark = f"จ่ายไปแล้ว {Decimal(str(paid_amount)):,.2f} → ยอดใหม่ {Decimal(str(claim.amount)):,.2f} บาท"
-    action = "RESUBMIT_REAPPROVE" if was_sent_back else "RESUBMIT" if was_returned else "UPDATE"
+    action = "RESUBMIT_REAPPROVE" if was_paid else "RESUBMIT" if was_returned else "UPDATE"
     log(db, claim.id, action, actor, changes=changes, remark=remark)
     db.commit()
     db.refresh(claim)
@@ -529,7 +561,9 @@ def _create_round_once(db: Session, fund_id: int, claim_ids: list[int], actor: s
         fund = get_fund(db, fund_id)
         if fund is None:
             raise LookupError("ไม่พบกองทุน")
-        claims = db.query(FinPettyClaim).filter(FinPettyClaim.id.in_(claim_ids)).all()
+        # ล็อกใบไว้จนจบ transaction — ชนกับการตีกลับใบเดียวกัน (ดู return_claim)
+        claims = (db.query(FinPettyClaim).filter(FinPettyClaim.id.in_(claim_ids)).order_by(FinPettyClaim.id)
+                  .populate_existing().with_for_update().all())
         if len(claims) != len(set(claim_ids)):
             raise L.PettyRuleError("มีใบที่หาไม่พบในรายการที่เลือก", 404)
         for claim in claims:
@@ -832,7 +866,7 @@ def find_prior_items(db: Session, *, expense_type: str, keys: list[dict], days: 
                      FinPettyClaim.driver_name)
             .join(FinPettyClaim, FinPettyClaim.id == FinPettyClaimItem.claim_id)
             .filter(FinPettyClaim.expense_type == expense_type,
-                    FinPettyClaim.status.notin_(L.NOT_COUNTED + (L.NOT_HEAD_PASSED if head_passed_only else ())),
+                    _counted(L.NOT_COUNTED + (L.NOT_HEAD_PASSED if head_passed_only else ())),
                     FinPettyClaimItem.event_date >= low,
                     FinPettyClaimItem.event_date <= high)
             .filter(FinPettyClaim.id != exclude_claim_id if exclude_claim_id else True)
@@ -871,7 +905,7 @@ def month_sequence(db: Session, claim, items) -> dict[int, int]:
                      FinPettyClaimItem.claim_id)
             .join(FinPettyClaim, FinPettyClaim.id == FinPettyClaimItem.claim_id)
             .filter(FinPettyClaim.expense_type == claim.expense_type,
-                    FinPettyClaim.status.notin_(L.NOT_COUNTED),
+                    _counted(),
                     FinPettyClaimItem.event_date >= min(lows),
                     FinPettyClaimItem.event_date <= max(highs))
             .limit(5000).all())

@@ -57,6 +57,14 @@ OWNER_CANCELLABLE = (RETURNED, SENT_BACK)
 DEPT_FIXABLE = (RETURNED, SENT_BACK)
 
 
+def paid_blocks_cancel(claim) -> bool:
+    """จ่ายเงินไปแล้ว ยกเลิกไม่ได้ — ยกเว้นใบที่บัญชีส่งกลับ และใบที่ตีกลับผู้ขอเบิกโดยไม่ได้อยู่ในรอบ
+    (หัวหน้าไม่อนุมัติเคลียร์ เจ้าของเงินสดตีกลับต่อ · ผู้ใช้สั่ง 22/12/2026) · เงินจริงเจ้าของเงินสดตามคืนเอง"""
+    if claim.approved_at is None or claim.status == SENT_BACK:
+        return False
+    return not (claim.status == RETURNED and claim.batch_id is None)
+
+
 def is_org_admin(employee_id) -> bool:
     return str(employee_id or "").strip() in ORG_ADMIN_IDS
 
@@ -107,7 +115,8 @@ ALLOWED = {
     PENDING_PATH_EXEC: (PENDING_APPROVAL, RETURNED, CANCELLED),
     PENDING_APPROVAL: (APPROVED, RETURNED, CANCELLED),
     RETURNED: (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, CANCELLED),  # ส่งใหม่: TOA ให้เจ้าของเงินสดอนุมัติเองได้ → ข้ามหัวหน้า · หรือผู้เปิดยกเลิก
-    APPROVED: (CLEAR_PENDING,),  # ใบที่อนุมัติใหม่หลังแก้ยอดกลับเข้ารอบเดิมผ่าน petty_repo.rejoin_round เท่านั้น
+    # RETURNED = เจ้าของเงินสดตีกลับผู้ขอเบิกหลังจ่าย เช่น หัวหน้าไม่อนุมัติเคลียร์ (ผู้ใช้สั่ง 22/12/2026)
+    APPROVED: (CLEAR_PENDING, RETURNED),  # ใบที่อนุมัติใหม่หลังแก้ยอดกลับเข้ารอบเดิมผ่าน petty_repo.rejoin_round เท่านั้น
     CLEAR_PENDING: (AWAITING_REVIEW, APPROVED),  # หัวหน้าไม่อนุมัติ → กลับไปให้เจ้าของเงินสดจัดรอบใหม่
     AWAITING_REVIEW: (REVIEWED, SENT_BACK),
     # บัญชีส่งกลับ: ยอดเท่าเดิม → ส่งตรงกลับบัญชี · ยอดเปลี่ยน → อนุมัติใหม่ตาม TOA ก่อน (ผู้ใช้สั่ง 21/12/2026)

@@ -5,6 +5,7 @@ auth ยังเป็นแบบเดียวกับ advance_routes (ไ�
 import logging
 import os
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -444,12 +445,15 @@ def get_claim(form_id: str, employee_id: Optional[str] = None, db: Session = Dep
         body["can_dept_view"] = _is_dept_viewer(db, claim, employee_id)
         body["can_dept_fix"] = claim.status in L.DEPT_FIXABLE and _is_dept_viewer(db, claim, employee_id)
         body["can_org_cancel"] = (L.is_org_admin(employee_id) and claim.status in L.ORG_CANCELLABLE
-                                  and (claim.approved_at is None or claim.status == L.SENT_BACK))
+                                  and not L.paid_blocks_cancel(claim))
         # ปุ่มยกเลิก: ผู้ดูแลองค์กร หรือ ผู้เปิดใบ/คนแผนกเดียวกัน ตอนใบตีกลับ(ยังไม่จ่าย)/บัญชีส่งกลับ (22/12/2026)
         owner_side = (claim.status in L.OWNER_CANCELLABLE
-                      and (claim.approved_at is None or claim.status == L.SENT_BACK)
+                      and not L.paid_blocks_cancel(claim)
                       and (claim.created_by == employee_id or body["can_dept_view"]))
         body["can_cancel"] = bool(body["can_org_cancel"] or owner_side)
+    # ตีกลับหลังจ่ายเงิน: ยอดเท่าเดิมกลับไปรอส่งเคลียร์เลย (หน้าเว็บใช้บอกปลายทาง · 22/12/2026)
+    body["returned_after_pay"] = repo.returned_after_pay(db, claim)
+    body["paid_amount"] = repo.paid_amount(db, claim)
     return body
 
 
@@ -523,7 +527,15 @@ def _gate(db: Session, claim, items, stage: str, attachments: dict, head_passed_
 def _block_if_already_approved(db: Session, claim) -> None:
     """ขั้นหัวหน้า/ผู้บริหาร: รายการที่ใบอื่นผ่านอนุมัติไปแล้ว (ซ้ำเข้ม) กดอนุมัติไม่ได้ (ผู้ใช้สั่ง 14/12/2026)
     ไม่งั้นหัวหน้าอนุมัติทั้งสองใบ แล้วไปติดตอนเจ้าของเงินสดแนบสลิป · ซ้ำอ่อนปล่อยให้เจ้าของเงินสดตัดสินพร้อมเหตุผล"""
-    gate = _gate(db, claim, repo.claim_items(db, claim.id), validate.STAGE_APPROVE, {}, head_passed_only=True)
+    _block_hard_duplicates(db, claim, repo.claim_items(db, claim.id))
+
+
+_GATE_ITEM_KEYS = ("event_date", "truck_code", "truck_plate", "truck_type", "ref_no", "rate", "qty", "remark",
+                   "driver_name", "driver_role", "tire_position", "extra")
+
+
+def _block_hard_duplicates(db: Session, claim, items) -> None:
+    gate = _gate(db, claim, items, validate.STAGE_APPROVE, {}, head_passed_only=True)
     hard = gate["duplicates"]["hard"]
     if hard:
         raise HTTPException(status_code=409, detail={
@@ -766,9 +778,17 @@ def update_claim(form_id: str, payload: ClaimIn, db: Session = Depends(get_db), 
     _check_claim_rules(claim.expense_type, items)
     before = claim.status
     next_status = None
+    same_total = L.claim_total(items) == Decimal(str(claim.amount or 0)).quantize(Decimal("0.01"))
     # บัญชีส่งกลับ (จ่ายเงินไปแล้ว): ยอดเท่าเดิม → ส่งตรงกลับบัญชี · ยอดเปลี่ยน → อนุมัติใหม่ตาม TOA ก่อน
     # เพราะเงินที่โอนไปแล้วไม่ตรงกับยอดใหม่ (ผู้ใช้สั่ง 21/12/2026) · ใบยังอยู่ในรอบเดิม อนุมัติแล้วกลับเข้ารอบ
-    if claim.status != L.SENT_BACK or L.claim_total(items) != Decimal(str(claim.amount or 0)).quantize(Decimal("0.01")):
+    # เจ้าของเงินสดตีกลับหลังจ่าย (22/12/2026) ใช้กติกาเดียวกัน: ยอดเท่าเดิม → กลับไปรอส่งเคลียร์
+    if same_total and repo.returned_after_pay(db, claim):
+        # ตรวจด้วยหัวใบที่แก้มา ไม่ใช่ค่าเดิม — ผู้รับเงิน/คนขับเป็นส่วนหนึ่งของกุญแจกันซ้ำ
+        header = SimpleNamespace(id=claim.id, expense_type=claim.expense_type, amount=claim.amount, **{
+            k: body.get(k, getattr(claim, k)) for k in ("dd_no", "receipt_no", "detail", "payee_name", "driver_name")})
+        _block_hard_duplicates(db, header, [SimpleNamespace(**{k: i.get(k) for k in _GATE_ITEM_KEYS}) for i in items])
+        next_status = L.APPROVED
+    elif claim.status != L.SENT_BACK or not same_total:
         next_status = _initial_status(db, claim.created_by, _holder_of(db, claim), L.claim_total(items),
                                       claim.expense_type)
     try:
@@ -844,6 +864,8 @@ def approve_claim(form_id: str, payload: ApproveIn, db: Session = Depends(get_db
 def return_claim(form_id: str, payload: ReturnIn, db: Session = Depends(get_db),
                  background: BackgroundTasks = None):
     claim = _claim_or_404(db, form_id)
+    # ล็อกแถวและอ่านสถานะล่าสุด: ส่งเคลียร์พร้อมกับตีกลับ ต้องไม่เหลือใบตีกลับค้างอยู่ในรอบ
+    db.refresh(claim, with_for_update=True)
     action = "RETURN"
     if claim.status == L.PENDING_HEAD:  # ขั้นหัวหน้า: หัวหน้าตีกลับ (เจ้าของเงินสดยังไม่ถึงคิว)
         _require_head(db, claim, payload.employee_id)
@@ -853,6 +875,8 @@ def return_claim(form_id: str, payload: ReturnIn, db: Session = Depends(get_db),
         action = f"{_EXEC_STEP_OF[claim.status]}_RETURN"
     else:
         _require_holder(db, claim, payload.employee_id)
+        if claim.status == L.APPROVED:  # จ่ายแล้วแต่ต้องแก้ เช่น หัวหน้าไม่อนุมัติเคลียร์ (ผู้ใช้สั่ง 22/12/2026)
+            action = "CLEAR_RETURN"
     clerk_email = repo.employee_email(db, claim.created_by)
     try:
         out = repo.set_status(db, claim, L.RETURNED, payload.employee_id, action,
@@ -873,8 +897,8 @@ def cancel_claim(form_id: str, payload: CancelIn, db: Session = Depends(get_db))
     ผู้ดูแลทั้งองค์กร (ผู้ใช้สั่ง 9/12/2026) ยกเลิกใบของใครก็ได้ที่ยังไม่จ่ายเงิน (L.ORG_CANCELLABLE)
     ใบที่บัญชีตรวจไม่ผ่าน (SENT_BACK) ยกเลิกได้ ถือว่ายังไม่ได้ทำจ่าย (ผู้ใช้สั่ง 22/12/2026) — ใบหลุดจากรอบ"""
     claim = _claim_or_404(db, form_id)
-    # เคยอนุมัติจ่ายแล้วแต่กลับไปอนุมัติใหม่ (แก้ยอด) ยังยกเลิกไม่ได้ · SENT_BACK ยกเลิกได้
-    if claim.approved_at is not None and claim.status != L.SENT_BACK:
+    # เคยอนุมัติจ่ายแล้วแต่กลับไปอนุมัติใหม่ (แก้ยอด) ยังยกเลิกไม่ได้ · SENT_BACK / ตีกลับหลังหัวหน้าไม่อนุมัติเคลียร์ ยกเลิกได้
+    if L.paid_blocks_cancel(claim):
         raise HTTPException(status_code=409, detail="ใบนี้เจ้าของเงินสดจ่ายเงินไปแล้ว ยกเลิกไม่ได้ ต้องเคลียร์ตามรอบ")
     if L.is_org_admin(payload.employee_id):
         if claim.status not in L.ORG_CANCELLABLE:
