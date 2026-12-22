@@ -1120,7 +1120,12 @@ class TestCancelWhenAccountingSendsBack:
         assert last.action == "CANCEL" and last.changes["batch_no"] == sent_round["batch_no"]
         assert repo.petty_committed(db_session, "12345") == 0
         rnd = R.get_round(sent_round["id"], employee_id=None, db=db_session)
-        assert rnd["status"] == L.BATCH_CLEAR_REJECTED and rnd["total_amount"] == 0
+        # ไม่ใช่หัวหน้าไม่อนุมัติ: หัวหน้ายังเป็นคนอนุมัติเคลียร์ คนกดยกเลิกอยู่ขั้นสุดท้าย
+        assert rnd["status"] == L.BATCH_CANCELLED and rnd["total_amount"] == 0
+        rb = repo.get_round(db_session, sent_round["id"])
+        steps = {e["action"]: e for e in L.round_events(rb)}
+        assert "CLEAR_REJECT" not in steps and "CLEAR_APPROVE" in steps
+        assert steps["CANCEL_ROUND"]["actor"] == "55555" and "ไม่เบิกแล้ว" in steps["CANCEL_ROUND"]["remark"]
 
     def test_cancel_returns_the_line_text_for_accounting(self, db_session, sent_back, sent_round):
         out = R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="DD ไม่มีเดือน 12"), db_session)

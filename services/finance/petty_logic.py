@@ -53,7 +53,7 @@ ORG_CANCELLABLE = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APP
 # บัญชีตรวจไม่ผ่าน (SENT_BACK) ยกเลิกได้ ถือว่ายังไม่ได้ทำจ่าย (ผู้ใช้สั่ง 22/12/2026) — ใบหลุดจากรอบ ยอดคืนกองทุน
 # ผู้เปิดใบ หรือคนแผนกเดียวกัน (22/12/2026 ตรงกับ DEPT_FIXABLE) ยกเลิกได้เฉพาะใบที่อยู่กับแผนก: ตีกลับ หรือบัญชีส่งกลับ
 OWNER_CANCELLABLE = (RETURNED, SENT_BACK)
-# ใบตีกลับ/บัญชีส่งกลับ คนแผนกเดียวกับผู้เปิดใบแก้และส่งแทนกันได้ (ผู้ใช้สั่ง 16/12/2026) · ยกเลิกยังเป็นของผู้เปิดใบ
+# ใบตีกลับ/บัญชีส่งกลับ คนแผนกเดียวกับผู้เปิดใบแก้และส่งแทนกันได้ (ผู้ใช้สั่ง 16/12/2026) · ยกเลิกแทนกันได้ด้วย (22/12/2026)
 DEPT_FIXABLE = (RETURNED, SENT_BACK)
 
 
@@ -124,9 +124,11 @@ BATCH_AWAITING_REVIEW = "AWAITING_REVIEW"
 BATCH_REVIEWED = "REVIEWED"
 BATCH_VOUCHERED = "VOUCHERED"
 BATCH_CLOSED = "CLOSED"
+# ทุกใบในรอบถูกยกเลิกระหว่างบัญชีตรวจ (22/12/2026) — ไม่ใช่หัวหน้าไม่อนุมัติ · คนกด/เวลา = closed_by/at, เหตุผล = clear_reject_reason
+BATCH_CANCELLED = "CANCELLED"
 
 BATCH_STATUSES = (BATCH_CLEAR_PENDING, BATCH_CLEAR_REJECTED, BATCH_AWAITING_REVIEW, BATCH_REVIEWED,
-                  BATCH_VOUCHERED, BATCH_CLOSED)
+                  BATCH_VOUCHERED, BATCH_CLOSED, BATCH_CANCELLED)
 
 BATCH_STATUS_LABELS = {
     BATCH_CLEAR_PENDING: "รอหัวหน้าอนุมัติเคลียร์",
@@ -135,15 +137,17 @@ BATCH_STATUS_LABELS = {
     BATCH_REVIEWED: "ตรวจผ่าน รอตั้งเบิก",
     BATCH_VOUCHERED: "ตั้งเบิกแล้ว รอทำจ่าย",
     BATCH_CLOSED: "จ่ายแล้ว ปิดรอบ",
+    BATCH_CANCELLED: "ยกเลิกทุกใบ",
 }
 
 BATCH_ALLOWED = {
     BATCH_CLEAR_PENDING: (BATCH_AWAITING_REVIEW, BATCH_CLEAR_REJECTED),
     BATCH_CLEAR_REJECTED: (),
-    BATCH_AWAITING_REVIEW: (BATCH_REVIEWED,),
+    BATCH_AWAITING_REVIEW: (BATCH_REVIEWED, BATCH_CANCELLED),
     BATCH_REVIEWED: (BATCH_VOUCHERED,),
     BATCH_VOUCHERED: (BATCH_CLOSED,),
     BATCH_CLOSED: (),
+    BATCH_CANCELLED: (),
 }
 
 # เลขเอกสารของรอบที่เช็กซ้ำได้ (เตือนอย่างเดียว เหมือน Advance)
@@ -181,6 +185,7 @@ ROUND_LOG_LABELS = {
     "SUBMIT_ROUND": "ส่งเคลียร์",
     "CLEAR_APPROVE": "อนุมัติเคลียร์",
     "CLEAR_REJECT": "ไม่อนุมัติรอบ",
+    "CANCEL_ROUND": "ยกเลิกทุกใบในรอบ",
     "VOUCHER": "ตั้งเบิก",
     "EDIT_DOC_NUMBERS": "แก้เลขเอกสาร",
     "PAY": "จ่ายเงิน",
@@ -246,7 +251,8 @@ def round_events(batch, saved: Optional[Mapping] = None) -> list[dict]:
          _joined(("เลขที่ตั้งเบิก", at_the_time("voucher_no")), ("วันที่ตั้งเบิก", at_the_time("voucher_date")))),
         ("PAY", batch.paid_by, batch.paid_at,
          _joined(("เลขที่ทำจ่าย", at_the_time("pay_doc_no")), ("วันที่โอนเงิน", at_the_time("pay_date")))),
-        ("CLOSE", batch.closed_by, batch.closed_at, None),
+        ("CANCEL_ROUND", batch.closed_by, batch.closed_at, batch.clear_reject_reason) if batch.status == BATCH_CANCELLED
+        else ("CLOSE", batch.closed_by, batch.closed_at, None),
     ]
     return [{"action": action, "actor": actor, "at": at, "remark": remark}
             for action, actor, at, remark in steps if at is not None]

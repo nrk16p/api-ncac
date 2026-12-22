@@ -138,6 +138,7 @@ def _claim_dict(c, items, names: dict | None = None) -> dict:
         "reviewed_by": c.reviewed_by,
         "reviewed_at": c.reviewed_at.isoformat() if c.reviewed_at else None,
         "submitted_to_acc_at": c.submitted_to_acc_at.isoformat() if c.submitted_to_acc_at else None,
+        "cancel_alert_at": c.cancel_alert_at.isoformat() if c.cancel_alert_at else None,  # ยกเลิกหลังถึงบัญชี บัญชีเปิดดูได้
         "dup_override_reason": c.dup_override_reason, "batch_id": c.batch_id, "debt_doc_no": c.debt_doc_no,
         "needs_debt_doc": _needs_debt_doc(c, items),
         "items": [_item_dict(i) for i in items],
@@ -460,9 +461,10 @@ def _dept_peers(people: dict, employee_id: str) -> list[str]:
     return [eid for eid, p in people.items() if p.get("department_id") == dept and eid != str(employee_id)]
 
 
-def _is_dept_viewer(db: Session, claim, employee_id: str) -> bool:
-    """คนแผนกเดียวกับผู้ขอเบิก ดูใบได้ทุกสถานะ ดูอย่างเดียว (BFF ใช้ตัดสินสิทธิ์ดูใบและไฟล์)"""
-    people, _ = repo.line_context(db, fresh=False)
+def _is_dept_viewer(db: Session, claim, employee_id: str, fresh: bool = False) -> bool:
+    """คนแผนกเดียวกับผู้ขอเบิก ดูใบได้ทุกสถานะ ดูอย่างเดียว (BFF ใช้ตัดสินสิทธิ์ดูใบและไฟล์)
+    fresh=True เมื่อใช้ตัดสินสิทธิ์กดที่ย้อนไม่ได้ (ยกเลิกใบ)"""
+    people, _ = repo.line_context(db, fresh=fresh)
     return claim.created_by in _dept_peers(people, employee_id)
 
 
@@ -881,7 +883,7 @@ def cancel_claim(form_id: str, payload: CancelIn, db: Session = Depends(get_db))
                 "ยกเลิกได้เฉพาะใบที่ยังไม่อนุมัติจ่าย (รอหัวหน้า / รอเจ้าของเงินสด / ตีกลับ) หรือบัญชีตรวจไม่ผ่าน"))
     else:
         # ผู้เปิดใบ หรือคนแผนกเดียวกัน (ผู้ใช้สั่ง 22/12/2026 กติกาเดียวกับสิทธิ์แก้ใบ) · log เก็บคนกดจริง
-        if claim.created_by != payload.employee_id and not _is_dept_viewer(db, claim, payload.employee_id):
+        if claim.created_by != payload.employee_id and not _is_dept_viewer(db, claim, payload.employee_id, fresh=True):
             raise HTTPException(status_code=403, detail="ยกเลิกได้เฉพาะใบของคุณหรือของคนแผนกเดียวกัน")
         if claim.status not in L.OWNER_CANCELLABLE:
             raise HTTPException(status_code=409, detail=(
@@ -907,7 +909,8 @@ def _alert_rows(db: Session, pairs) -> list[dict]:
             "form_id": c.form_id, "amount": float(c.amount or 0), "batch_no": changes.get("batch_no"),
             "reason": lg.remark if lg is not None else None,
             "cancelled_by": by, "cancelled_by_name": names.get(by) if by else None,
-            "cancelled_at": lg.created_at if lg is not None else c.cancel_alert_at,
+            # เวลาเดียวกับที่ใช้เรียง (cancel_alert_at) — หน้าเว็บจำว่าอ่านถึงเวลาไหน ต้องไม่ย้อนเวลา
+            "cancelled_at": c.cancel_alert_at or (lg.created_at if lg is not None else None),
             "link": mail._claim_url(c.form_id),
         })
     return rows

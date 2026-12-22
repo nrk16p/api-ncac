@@ -416,6 +416,12 @@ def get_round(db: Session, batch_id: int) -> Optional[FinPettyBatch]:
     return db.query(FinPettyBatch).filter(FinPettyBatch.id == batch_id).first()
 
 
+def lock_round(db: Session, batch_id: int) -> Optional[FinPettyBatch]:
+    """ล็อกแถวรอบไว้จนจบ transaction — ตรวจผ่าน/ยกเลิกใบในรอบเดียวกันพร้อมกัน ต้องเห็นสถานะของกันและกัน
+    ไม่งั้นต่างคนต่างไม่เลื่อนรอบ รอบค้างที่รอบัญชีตรวจตลอดไป"""
+    return db.query(FinPettyBatch).filter(FinPettyBatch.id == batch_id).with_for_update().first()
+
+
 def round_claims(db: Session, batch_id: int) -> list[FinPettyClaim]:
     return (db.query(FinPettyClaim).filter(FinPettyClaim.batch_id == batch_id)
             .order_by(FinPettyClaim.id).all())
@@ -579,10 +585,10 @@ def clear_reject_round(db: Session, batch: FinPettyBatch, actor: str, reason: st
 def review_pass(db: Session, claim: FinPettyClaim, actor: str, remark: Optional[str]) -> FinPettyClaim:
     """บัญชีตรวจผ่านทีละใบ · ใบสุดท้ายของรอบผ่านเมื่อไร รอบพร้อมตั้งเบิกทันที (ใบกับรอบลงพร้อมกัน)"""
     with _all_or_nothing(db):
+        batch = lock_round(db, claim.batch_id) if claim.batch_id is not None else None
         out = set_status(db, claim, L.REVIEWED, actor, "ACC_PASS", fields={"review_remark": remark},
                          remark=remark, commit=False)
         if out.batch_id is not None:
-            batch = get_round(db, out.batch_id)
             siblings = round_claims(db, out.batch_id)
             if batch is not None and batch.status == L.BATCH_AWAITING_REVIEW \
                     and all(c.status == L.REVIEWED for c in siblings):
@@ -647,10 +653,10 @@ def edit_doc_numbers(db: Session, batch: FinPettyBatch, actor: str, wanted: dict
 
 def cancel_claim(db: Session, claim: FinPettyClaim, actor: str, reason: str) -> FinPettyClaim:
     """ยกเลิกใบ · ใบที่บัญชีตรวจไม่ผ่าน (SENT_BACK) หลุดจากรอบ (ผู้ใช้สั่ง 22/12/2026)
-    รอบนับยอดใหม่ · ใบที่เหลือผ่านหมดแล้ว → รอบพร้อมตั้งเบิก · ไม่เหลือใบ → รอบจบ (CLEAR_REJECTED พร้อมเหตุผล)
-    ใบที่เคยถึงบัญชี ตั้ง cancel_alert_at ให้ขึ้นป้ายแจ้งบัญชีจนกว่าจะรับทราบ (22/12/2026)"""
-    batch = get_round(db, claim.batch_id) if claim.batch_id is not None else None
+    รอบนับยอดใหม่ · ใบที่เหลือผ่านหมดแล้ว → รอบพร้อมตั้งเบิก · ไม่เหลือใบ → รอบ CANCELLED (คนกด/เวลา/เหตุผล)
+    ใบที่เคยถึงบัญชี ตั้ง cancel_alert_at ให้ขึ้นที่กระดิ่งหน้าบัญชี 30 วัน (22/12/2026)"""
     with _all_or_nothing(db):
+        batch = lock_round(db, claim.batch_id) if claim.batch_id is not None else None
         fields = {"batch_id": None} if batch is not None else {}
         if claim.submitted_to_acc_at is not None or batch is not None:  # ใบเคยถึงบัญชี → เข้าคิวแจ้งบัญชี
             fields["cancel_alert_at"] = datetime.now(timezone.utc)
@@ -661,8 +667,9 @@ def cancel_claim(db: Session, claim: FinPettyClaim, actor: str, reason: str) -> 
             rest = round_claims(db, batch.id)
             batch.total_amount = sum((c.amount for c in rest), _ZERO)
             if not rest:
-                # ทางเดียวที่รอบที่บัญชีตรวจอยู่จบได้ (BATCH_ALLOWED ไม่เปิดทางนี้ทั่วไป)
-                batch.status = L.BATCH_CLEAR_REJECTED
+                # รอบไม่เหลือใบ — ไม่ใช่หัวหน้าไม่อนุมัติ (หัวหน้าอนุมัติไปแล้ว ประวัติของหัวหน้าต้องคงเดิม)
+                _set_round_status(db, batch, L.BATCH_CANCELLED)
+                batch.closed_by, batch.closed_at = actor, datetime.now(timezone.utc)
                 batch.clear_reject_reason = f"ยกเลิกทุกใบในรอบ: {reason}"
             elif batch.status == L.BATCH_AWAITING_REVIEW and all(c.status == L.REVIEWED for c in rest):
                 _set_round_status(db, batch, L.BATCH_REVIEWED)

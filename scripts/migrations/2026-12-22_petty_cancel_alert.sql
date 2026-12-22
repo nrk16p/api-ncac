@@ -6,6 +6,10 @@ BEGIN;
 ALTER TABLE fin_petty_claims ADD COLUMN IF NOT EXISTS cancel_alert_at timestamptz NULL;
 CREATE INDEX IF NOT EXISTS ix_fin_petty_claims_cancel_alert ON fin_petty_claims (cancel_alert_at)
   WHERE cancel_alert_at IS NOT NULL;
+-- รอบที่ทุกใบถูกยกเลิกระหว่างบัญชีตรวจ (ไม่ใช่หัวหน้าไม่อนุมัติ)
+ALTER TABLE fin_petty_batches DROP CONSTRAINT IF EXISTS ck_fin_petty_batches_status;
+ALTER TABLE fin_petty_batches ADD CONSTRAINT ck_fin_petty_batches_status CHECK (status IN
+  ('CLEAR_PENDING','CLEAR_REJECTED','AWAITING_REVIEW','REVIEWED','VOUCHERED','CLOSED','CANCELLED'));
 COMMIT;
 
 -- ตรวจ: SELECT form_id, cancel_alert_at FROM fin_petty_claims WHERE cancel_alert_at IS NOT NULL;
