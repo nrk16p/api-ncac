@@ -443,7 +443,12 @@ def get_claim(form_id: str, employee_id: Optional[str] = None, db: Session = Dep
         body["can_dept_view"] = _is_dept_viewer(db, claim, employee_id)
         body["can_dept_fix"] = claim.status in L.DEPT_FIXABLE and _is_dept_viewer(db, claim, employee_id)
         body["can_org_cancel"] = (L.is_org_admin(employee_id) and claim.status in L.ORG_CANCELLABLE
-                                  and claim.approved_at is None)
+                                  and (claim.approved_at is None or claim.status == L.SENT_BACK))
+        # ปุ่มยกเลิก: ผู้ดูแลองค์กร หรือ ผู้เปิดใบ/คนแผนกเดียวกัน ตอนใบตีกลับ(ยังไม่จ่าย)/บัญชีส่งกลับ (22/12/2026)
+        owner_side = (claim.status in L.OWNER_CANCELLABLE
+                      and (claim.approved_at is None or claim.status == L.SENT_BACK)
+                      and (claim.created_by == employee_id or body["can_dept_view"]))
+        body["can_cancel"] = bool(body["can_org_cancel"] or owner_side)
     return body
 
 
@@ -863,27 +868,71 @@ def return_claim(form_id: str, payload: ReturnIn, db: Session = Depends(get_db),
 def cancel_claim(form_id: str, payload: CancelIn, db: Session = Depends(get_db)):
     """ผู้เปิดใบยกเลิกเอง (ผู้ใช้สั่ง 4/12/2026) — เฉพาะใบที่ถูกตีกลับมาอยู่กับผู้เปิด ยังไม่จ่ายเงิน
     ใบที่ถึงหัวหน้า/เจ้าของเงินสดแล้ว ต้องให้เขาตีกลับก่อน · ยกเลิกแล้วจบใบ แก้/ส่งใหม่ไม่ได้
-    ผู้ดูแลทั้งองค์กร (ผู้ใช้สั่ง 9/12/2026) ยกเลิกใบของใครก็ได้ที่ยังไม่จ่ายเงิน (L.ORG_CANCELLABLE)"""
+    ผู้ดูแลทั้งองค์กร (ผู้ใช้สั่ง 9/12/2026) ยกเลิกใบของใครก็ได้ที่ยังไม่จ่ายเงิน (L.ORG_CANCELLABLE)
+    ใบที่บัญชีตรวจไม่ผ่าน (SENT_BACK) ยกเลิกได้ ถือว่ายังไม่ได้ทำจ่าย (ผู้ใช้สั่ง 22/12/2026) — ใบหลุดจากรอบ"""
     claim = _claim_or_404(db, form_id)
-    if claim.approved_at is not None:  # เคยอนุมัติจ่ายแล้ว (บัญชีส่งกลับแล้วแก้ยอด) เงินออกไปแล้ว ต้องเคลียร์ตามรอบ
+    # เคยอนุมัติจ่ายแล้วแต่กลับไปอนุมัติใหม่ (แก้ยอด) ยังยกเลิกไม่ได้ · SENT_BACK ยกเลิกได้
+    if claim.approved_at is not None and claim.status != L.SENT_BACK:
         raise HTTPException(status_code=409, detail="ใบนี้เจ้าของเงินสดจ่ายเงินไปแล้ว ยกเลิกไม่ได้ ต้องเคลียร์ตามรอบ")
     if L.is_org_admin(payload.employee_id):
         if claim.status not in L.ORG_CANCELLABLE:
             raise HTTPException(status_code=409, detail=(
                 f"ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} ยกเลิกไม่ได้ "
-                "ยกเลิกได้เฉพาะใบที่ยังไม่อนุมัติจ่าย (รอหัวหน้า / รอเจ้าของเงินสด / ตีกลับ)"))
+                "ยกเลิกได้เฉพาะใบที่ยังไม่อนุมัติจ่าย (รอหัวหน้า / รอเจ้าของเงินสด / ตีกลับ) หรือบัญชีตรวจไม่ผ่าน"))
     else:
-        if claim.created_by != payload.employee_id:
-            raise HTTPException(status_code=403, detail="ยกเลิกได้เฉพาะใบที่คุณเปิดเอง")
-        if claim.status != L.RETURNED:
+        # ผู้เปิดใบ หรือคนแผนกเดียวกัน (ผู้ใช้สั่ง 22/12/2026 กติกาเดียวกับสิทธิ์แก้ใบ) · log เก็บคนกดจริง
+        if claim.created_by != payload.employee_id and not _is_dept_viewer(db, claim, payload.employee_id):
+            raise HTTPException(status_code=403, detail="ยกเลิกได้เฉพาะใบของคุณหรือของคนแผนกเดียวกัน")
+        if claim.status not in L.OWNER_CANCELLABLE:
             raise HTTPException(status_code=409, detail=(
-                f"ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} ยกเลิกเองไม่ได้ "
-                "ยกเลิกได้เฉพาะใบที่ถูกตีกลับมาที่คุณ ถ้าใบอยู่ที่ผู้อนุมัติ ให้เขาตีกลับก่อน"))
+                f"ใบนี้สถานะ {L.STATUS_LABELS.get(claim.status, claim.status)} ยกเลิกไม่ได้ "
+                "ยกเลิกได้เฉพาะใบที่ถูกตีกลับหรือบัญชีส่งกลับ ถ้าใบอยู่ที่ผู้อนุมัติ ให้เขาตีกลับก่อน"))
     try:
-        out = repo.set_status(db, claim, L.CANCELLED, payload.employee_id, "CANCEL", remark=payload.reason.strip())
+        out = repo.cancel_claim(db, claim, payload.employee_id, payload.reason.strip())
     except L.PettyRuleError as exc:
         raise _rule_error(exc)
-    return _out(db, out)
+    body = _out(db, out)
+    # ใบที่เคยถึงบัญชี: ข้อความสำเร็จรูปให้คนกดส่งแจ้งบัญชีทาง LINE (แบบ RC Alert)
+    body["alert_text"] = _alert_text(db, [(out, repo.claim_logs(db, out.id)[-1])]) if out.cancel_alert_at else None
+    return body
+
+
+def _alert_rows(db: Session, pairs) -> list[dict]:
+    names = repo.employee_names(db, [lg.action_by for _, lg in pairs if lg is not None])
+    rows = []
+    for c, lg in pairs:
+        changes = (lg.changes if lg is not None else None) or {}
+        by = lg.action_by if lg is not None else None
+        rows.append({
+            "form_id": c.form_id, "amount": float(c.amount or 0), "batch_no": changes.get("batch_no"),
+            "reason": lg.remark if lg is not None else None,
+            "cancelled_by": by, "cancelled_by_name": names.get(by) if by else None,
+            "cancelled_at": lg.created_at if lg is not None else c.cancel_alert_at,
+            "link": mail._claim_url(c.form_id),
+        })
+    return rows
+
+
+def _alert_text(db: Session, pairs) -> str:
+    return L.cancel_alert_text(_alert_rows(db, pairs))
+
+
+@router.get("/cancel-alerts")
+def list_cancel_alerts(employee_id: str, db: Session = Depends(get_db)):
+    """ใบที่ยกเลิกหลังถึงบัญชี 30 วันล่าสุด (ผู้ใช้สั่ง 22/12/2026) — กระดิ่งหน้างานเงินสดย่อยของบัญชี
+    แจ้งอย่างเดียว ไม่มีรับทราบ · ฝ่ายบัญชี/การเงินเท่านั้น"""
+    _finance_only(db, employee_id)
+    rows = _alert_rows(db, repo.list_cancel_alerts(db))
+    for r in rows:
+        r["cancelled_at"] = r["cancelled_at"].isoformat() if r["cancelled_at"] else None
+    return {"items": rows}
+
+
+def _finance_only(db: Session, employee_id: Optional[str]) -> str:
+    eid = str(employee_id or "").strip()
+    if not (eid and (_is_super(eid) or perms.is_superadmin(eid) or _is_finance_staff(db, eid))):
+        raise HTTPException(status_code=403, detail="เฉพาะฝ่ายบัญชี/การเงินเท่านั้น")
+    return eid
 
 
 @router.post("/claims/{form_id}/dd")

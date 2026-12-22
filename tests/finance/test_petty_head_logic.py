@@ -201,7 +201,8 @@ def test_only_an_unpaid_claim_moves_to_cancelled_and_it_is_final():
     # 4/12/2026 ผู้เปิดยกเลิกใบตีกลับ · 9/12/2026 ผู้ดูแลทั้งองค์กรยกเลิกใบรออนุมัติได้ด้วย (ด่านคนอยู่ที่ route)
     for status in L.ORG_CANCELLABLE:
         L.assert_transition(status, L.CANCELLED)
-    for status in (L.APPROVED, L.CLEAR_PENDING, L.SENT_BACK, L.REVIEWED, L.CLOSED):
+    # 22/12/2026 บัญชีตรวจไม่ผ่าน (SENT_BACK) ยกเลิกได้ ถือว่ายังไม่ได้ทำจ่าย
+    for status in (L.APPROVED, L.CLEAR_PENDING, L.AWAITING_REVIEW, L.REVIEWED, L.CLOSED):
         with pytest.raises(L.PettyRuleError):
             L.assert_transition(status, L.CANCELLED)
     with pytest.raises(L.PettyRuleError):

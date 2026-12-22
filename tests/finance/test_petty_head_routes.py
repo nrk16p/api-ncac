@@ -278,11 +278,12 @@ class TestCreatorCancels:
             R.cancel_claim(claim.form_id, CancelIn(employee_id="55555", reason="x"), db_session)
         assert exc.value.status_code == 409 and "ตีกลับ" in exc.value.detail
 
-    def test_only_the_creator_can_cancel(self, db_session, claim, monkeypatch, mails):
+    def test_only_the_creator_or_their_dept_can_cancel(self, db_session, claim, monkeypatch, mails):
+        # 22/12/2026 คนแผนกเดียวกันยกเลิกแทนได้ (กติกาเดียวกับสิทธิ์แก้) · เจ้าของเงินสดแผนกอื่นไม่ได้
         _line(monkeypatch)
         R.return_claim(claim.form_id, ReturnIn(employee_id="600050", reason="x"), db_session)
         with pytest.raises(HTTPException) as exc:
-            R.cancel_claim(claim.form_id, CancelIn(employee_id="600050", reason="x"), db_session)
+            R.cancel_claim(claim.form_id, CancelIn(employee_id="12345", reason="x"), db_session)
         assert exc.value.status_code == 403
 
     def test_a_cancelled_claim_cannot_be_resubmitted(self, db_session, claim, claim_payload, weigh_items,

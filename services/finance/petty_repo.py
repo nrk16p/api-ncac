@@ -645,6 +645,50 @@ def edit_doc_numbers(db: Session, batch: FinPettyBatch, actor: str, wanted: dict
     return batch
 
 
+def cancel_claim(db: Session, claim: FinPettyClaim, actor: str, reason: str) -> FinPettyClaim:
+    """ยกเลิกใบ · ใบที่บัญชีตรวจไม่ผ่าน (SENT_BACK) หลุดจากรอบ (ผู้ใช้สั่ง 22/12/2026)
+    รอบนับยอดใหม่ · ใบที่เหลือผ่านหมดแล้ว → รอบพร้อมตั้งเบิก · ไม่เหลือใบ → รอบจบ (CLEAR_REJECTED พร้อมเหตุผล)
+    ใบที่เคยถึงบัญชี ตั้ง cancel_alert_at ให้ขึ้นป้ายแจ้งบัญชีจนกว่าจะรับทราบ (22/12/2026)"""
+    batch = get_round(db, claim.batch_id) if claim.batch_id is not None else None
+    with _all_or_nothing(db):
+        fields = {"batch_id": None} if batch is not None else {}
+        if claim.submitted_to_acc_at is not None or batch is not None:  # ใบเคยถึงบัญชี → เข้าคิวแจ้งบัญชี
+            fields["cancel_alert_at"] = datetime.now(timezone.utc)
+        out = set_status(db, claim, L.CANCELLED, actor, "CANCEL", fields=fields, remark=reason,
+                         log_extra={"batch_no": batch.batch_no} if batch is not None else None, commit=False)
+        if batch is not None:
+            db.flush()
+            rest = round_claims(db, batch.id)
+            batch.total_amount = sum((c.amount for c in rest), _ZERO)
+            if not rest:
+                # ทางเดียวที่รอบที่บัญชีตรวจอยู่จบได้ (BATCH_ALLOWED ไม่เปิดทางนี้ทั่วไป)
+                batch.status = L.BATCH_CLEAR_REJECTED
+                batch.clear_reject_reason = f"ยกเลิกทุกใบในรอบ: {reason}"
+            elif batch.status == L.BATCH_AWAITING_REVIEW and all(c.status == L.REVIEWED for c in rest):
+                _set_round_status(db, batch, L.BATCH_REVIEWED)
+    db.refresh(out)
+    return out
+
+
+CANCEL_ALERT_CAP = 200
+CANCEL_ALERT_DAYS = 30
+
+
+def list_cancel_alerts(db: Session, days: int = CANCEL_ALERT_DAYS) -> list[tuple[FinPettyClaim, Optional[FinPettyLog]]]:
+    """ใบที่ยกเลิกหลังถึงบัญชีในช่วง days วันล่าสุด ใหม่สุดก่อน คู่กับ log CANCEL (เหตุผล/คนกด/เลขรอบเดิม)
+    แจ้งอย่างเดียว ไม่มีรับทราบ (ผู้ใช้สั่ง 22/12/2026) — หน้าเว็บจำเองว่าเปิดอ่านถึงไหนแล้ว"""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    claims = (db.query(FinPettyClaim).filter(FinPettyClaim.cancel_alert_at >= since)
+              .order_by(FinPettyClaim.cancel_alert_at.desc()).limit(CANCEL_ALERT_CAP).all())
+    if not claims:
+        return []
+    logs = (db.query(FinPettyLog).filter(FinPettyLog.claim_id.in_([c.id for c in claims]),
+                                          FinPettyLog.action == "CANCEL")
+            .order_by(FinPettyLog.created_at, FinPettyLog.id).all())
+    last = {lg.claim_id: lg for lg in logs}
+    return [(c, last.get(c.id)) for c in claims]
+
+
 def rejoin_round(db: Session, claim: FinPettyClaim, actor: str) -> FinPettyClaim:
     """ใบที่บัญชีส่งกลับแล้วแก้ยอด (ผู้ใช้สั่ง 21/12/2026): เจ้าของเงินสดอนุมัติยอดใหม่แล้ว → กลับไปรอบัญชีตรวจในรอบเดิม
     ทางเดียวที่ APPROVED ไป AWAITING_REVIEW ได้ — ใบต้องยังอยู่ในรอบที่บัญชีตรวจอยู่ ไม่งั้นต้องจัดรอบตามปกติ

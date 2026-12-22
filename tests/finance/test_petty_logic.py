@@ -189,3 +189,16 @@ class TestHardDupKey:
 
     def test_no_ref_no_means_no_key(self):
         assert L.hard_dup_key({"ref_no": "", "truck_code": "161", "truck_plate": "71-4285"}) is None
+
+
+def test_cancel_alert_text_reads_like_the_rc_alert():
+    # ผู้ใช้สั่ง 22/12/2026: ข้อความแจ้งบัญชีส่งทาง LINE · เวลาไทยแบบ พ.ศ.
+    from datetime import datetime, timezone
+    at = datetime(2026, 12, 22, 3, 15, tzinfo=timezone.utc)
+    one = L.cancel_alert_text([{"form_id": "LB-B02-2612-028", "amount": 200, "batch_no": "LB-B02-2612-B11",
+                                "reason": "ไม่เบิกแล้ว", "cancelled_by_name": "นนทกร", "cancelled_at": at, "link": None}])
+    assert one == ("แจ้งยกเลิกใบเงินสดย่อย\n\nLB-B02-2612-028 ยอด 200.00 บาท\nรอบ LB-B02-2612-B11\n"
+                   "เหตุผล: ไม่เบิกแล้ว\nยกเลิกโดย: นนทกร 22/12/2569 10:15")
+    two = L.cancel_alert_text([{"form_id": "A", "amount": 1}, {"form_id": "B", "amount": 2}])
+    assert two.startswith("แจ้งยกเลิกใบเงินสดย่อย 2 ใบ\n\n1. A ยอด 1.00 บาท") and "\n\n2. B ยอด 2.00 บาท" in two
+    assert L.cancel_alert_text([]) == ""

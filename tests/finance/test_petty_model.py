@@ -31,6 +31,7 @@ def test_claim_columns_match_migration():
         "div_mgr_approved_by", "div_mgr_approved_at", "path_exec_approved_by", "path_exec_approved_at",  # 2026-12-14d
         "approved_by", "approved_at", "transfer_date", "transfer_slip_at", "submitted_to_acc_at",
         "review_remark", "reviewed_by", "reviewed_at", "batch_id", "debt_doc_no", "cost_center", "status", "created_at", "updated_at",
+        "cancel_alert_at",  # 2026-12-22_petty_cancel_alert.sql
     }
     assert set(FinPettyClaim.__table__.columns.keys()) == expected
 

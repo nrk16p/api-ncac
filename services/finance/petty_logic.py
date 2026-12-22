@@ -49,7 +49,10 @@ ORG_ADMIN_IDS = frozenset({"680043", "680103", "670108"})
 # เฉพาะเงินสดย่อย ไม่ใช่ Advance · FE ต้องตรงกับ PETTY_PAY_IDS ใน menaIT lib/finance/petty-access.ts
 PAY_EMPLOYEE_IDS = frozenset({"680103"})
 # ยังไม่จ่ายเงิน = ยกเลิกได้ไม่กระทบยอดเงินสด · อนุมัติจ่ายแล้วต้องเคลียร์ตามรอบ ยกเลิกไม่ได้
-ORG_CANCELLABLE = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, RETURNED)
+ORG_CANCELLABLE = (PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, RETURNED, SENT_BACK)
+# บัญชีตรวจไม่ผ่าน (SENT_BACK) ยกเลิกได้ ถือว่ายังไม่ได้ทำจ่าย (ผู้ใช้สั่ง 22/12/2026) — ใบหลุดจากรอบ ยอดคืนกองทุน
+# ผู้เปิดใบ หรือคนแผนกเดียวกัน (22/12/2026 ตรงกับ DEPT_FIXABLE) ยกเลิกได้เฉพาะใบที่อยู่กับแผนก: ตีกลับ หรือบัญชีส่งกลับ
+OWNER_CANCELLABLE = (RETURNED, SENT_BACK)
 # ใบตีกลับ/บัญชีส่งกลับ คนแผนกเดียวกับผู้เปิดใบแก้และส่งแทนกันได้ (ผู้ใช้สั่ง 16/12/2026) · ยกเลิกยังเป็นของผู้เปิดใบ
 DEPT_FIXABLE = (RETURNED, SENT_BACK)
 
@@ -108,7 +111,7 @@ ALLOWED = {
     CLEAR_PENDING: (AWAITING_REVIEW, APPROVED),  # หัวหน้าไม่อนุมัติ → กลับไปให้เจ้าของเงินสดจัดรอบใหม่
     AWAITING_REVIEW: (REVIEWED, SENT_BACK),
     # บัญชีส่งกลับ: ยอดเท่าเดิม → ส่งตรงกลับบัญชี · ยอดเปลี่ยน → อนุมัติใหม่ตาม TOA ก่อน (ผู้ใช้สั่ง 21/12/2026)
-    SENT_BACK: (AWAITING_REVIEW, PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL),
+    SENT_BACK: (AWAITING_REVIEW, PENDING_HEAD, PENDING_DIV_MGR, PENDING_PATH_EXEC, PENDING_APPROVAL, CANCELLED),
     REVIEWED: (CLOSED,),
     CLOSED: (),
     CANCELLED: (),
@@ -457,3 +460,31 @@ def hard_dup_key(item: Mapping, keys=None) -> tuple[str, ...] | None:
     if hard_keys_by_payee(keys):
         return (ref, " ".join(str(item.get("payee_name") or "").split()).lower())
     return (ref, normalize_code(item.get("truck_code")), normalize_plate(item.get("truck_plate")))
+
+
+def _th_datetime(value) -> str:
+    """22/12/2569 10:15 เวลาไทย (ข้อความแจ้งบัญชีอ่านแบบ พ.ศ.)"""
+    if value is None:
+        return "-"
+    local = value.astimezone(ZoneInfo("Asia/Bangkok")) if value.tzinfo else value
+    return f"{local.day:02d}/{local.month:02d}/{local.year + 543} {local.hour:02d}:{local.minute:02d}"
+
+
+def cancel_alert_text(rows: Iterable[Mapping]) -> str:
+    """ข้อความแจ้งบัญชีว่ามีใบถูกยกเลิก แบบ RC Alert ของ hr-service — คัดลอก/ส่งทาง LINE (ผู้ใช้สั่ง 22/12/2026)
+    rows: form_id, amount, batch_no, reason, cancelled_by_name, cancelled_at, link"""
+    rows = list(rows)
+    if not rows:
+        return ""
+    head = "แจ้งยกเลิกใบเงินสดย่อย" + (f" {len(rows)} ใบ" if len(rows) > 1 else "")
+    blocks = []
+    for i, r in enumerate(rows, 1):
+        lines = [f"{f'{i}. ' if len(rows) > 1 else ''}{r['form_id']} ยอด {float(r.get('amount') or 0):,.2f} บาท"]
+        if r.get("batch_no"):
+            lines.append(f"รอบ {r['batch_no']}")
+        lines.append(f"เหตุผล: {r.get('reason') or '-'}")
+        lines.append(f"ยกเลิกโดย: {r.get('cancelled_by_name') or '-'} {_th_datetime(r.get('cancelled_at'))}")
+        if r.get("link"):
+            lines.append(r["link"])
+        blocks.append("\n".join(lines))
+    return head + "\n\n" + "\n\n".join(blocks)

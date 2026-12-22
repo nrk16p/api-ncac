@@ -1,5 +1,7 @@
 """เทสต์ระดับ route โดยเรียกฟังก์ชันตรง ๆ (TestClient ของ main ต้องมี boto3)
 เรื่องลำดับ path ใช้ TestClient กับแอปเล็กที่มีแค่ router ของ petty — ดู TestRoundRoutesOverHttp"""
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi import HTTPException
 
@@ -975,7 +977,8 @@ class TestDdOnSentBack:
 
 
 class TestDeptCanFixReturned:
-    """ผู้ใช้สั่ง 16/12/2026: ใบตีกลับ/บัญชีส่งกลับ คนแผนกเดียวกับผู้เปิดใบแก้และส่งแทนกันได้ · แผนกอื่นไม่ได้ · ยกเลิกยังเป็นของผู้เปิด"""
+    """ผู้ใช้สั่ง 16/12/2026: ใบตีกลับ/บัญชีส่งกลับ คนแผนกเดียวกับผู้เปิดใบแก้และส่งแทนกันได้ · แผนกอื่นไม่ได้
+    · 22/12/2026 ยกเลิกแทนกันได้ด้วย (กติกาเดียวกับสิทธิ์แก้)"""
 
     @pytest.fixture
     def dept(self, monkeypatch):
@@ -1020,11 +1023,26 @@ class TestDeptCanFixReturned:
         assert R.get_claim(claim.form_id, employee_id="55556", db=db_session)["can_dept_fix"] is True
         assert R.get_claim(claim.form_id, employee_id="77777", db=db_session)["can_dept_fix"] is False
 
-    def test_a_dept_peer_still_cannot_cancel(self, db_session, claim, dept):
+    def test_a_dept_peer_can_cancel_and_the_log_keeps_who_pressed(self, db_session, claim, dept):
         self._set(db_session, claim, L.RETURNED)
+        assert R.get_claim(claim.form_id, employee_id="55556", db=db_session)["can_cancel"] is True
+        out = R.cancel_claim(claim.form_id, CancelIn(employee_id="55556", reason="ไม่เบิก"), db_session)
+        assert out["status"] == L.CANCELLED and out["created_by"] == "55555"
+        assert repo.claim_logs(db_session, claim.id)[-1].action_by == "55556"
+        assert out["alert_text"] is None  # ใบตีกลับยังไม่ถึงบัญชี ไม่ต้องแจ้ง
+
+    def test_another_dept_cannot_cancel(self, db_session, claim, dept):
+        self._set(db_session, claim, L.RETURNED)
+        assert R.get_claim(claim.form_id, employee_id="77777", db=db_session)["can_cancel"] is False
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(claim.form_id, CancelIn(employee_id="77777", reason="ไม่เบิก"), db_session)
+        assert exc.value.status_code == 403
+
+    def test_a_dept_peer_cannot_cancel_a_claim_with_approvers(self, db_session, claim, dept):
+        assert R.get_claim(claim.form_id, employee_id="55556", db=db_session)["can_cancel"] is False
         with pytest.raises(HTTPException) as exc:
             R.cancel_claim(claim.form_id, CancelIn(employee_id="55556", reason="ไม่เบิก"), db_session)
-        assert exc.value.status_code == 403
+        assert exc.value.status_code == 409
 
 
 class TestSentBackEditAfterPayment:
@@ -1080,6 +1098,73 @@ class TestSentBackEditAfterPayment:
             R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="ไม่เบิกแล้ว"), db_session)
         assert exc.value.status_code == 409
         assert R.get_claim(sent_back.form_id, employee_id="680043", db=db_session)["can_org_cancel"] is False
+
+
+class TestCancelWhenAccountingSendsBack:
+    """ผู้ใช้สั่ง 22/12/2026: บัญชีตรวจไม่ผ่าน (SENT_BACK) ยกเลิกได้ ถือว่ายังไม่ได้ทำจ่าย — ใบหลุดจากรอบ ยอดคืนกองทุน"""
+
+    @pytest.fixture
+    def sent_back(self, db_session, claim, sent_round, monkeypatch):
+        monkeypatch.setattr(R, "_holder_covers", lambda *a, **k: True)
+        R.clear_approve_round(sent_round["id"], RoundActionIn(employee_id="600100"), db_session)
+        R.review_claim(claim.form_id, ReviewIn(employee_id="80001", action="SEND_BACK", remark="DD ผิดเดือน"), db_session)
+        db_session.refresh(claim)
+        assert claim.status == L.SENT_BACK
+        return claim
+
+    def test_the_opener_cancels_and_the_claim_leaves_the_round(self, db_session, sent_back, sent_round):
+        assert repo.petty_committed(db_session, "12345") == 1640
+        out = R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="ไม่เบิกแล้ว"), db_session)
+        assert out["status"] == L.CANCELLED and out["batch_id"] is None
+        last = repo.claim_logs(db_session, sent_back.id)[-1]
+        assert last.action == "CANCEL" and last.changes["batch_no"] == sent_round["batch_no"]
+        assert repo.petty_committed(db_session, "12345") == 0
+        rnd = R.get_round(sent_round["id"], employee_id=None, db=db_session)
+        assert rnd["status"] == L.BATCH_CLEAR_REJECTED and rnd["total_amount"] == 0
+
+    def test_cancel_returns_the_line_text_for_accounting(self, db_session, sent_back, sent_round):
+        out = R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="DD ไม่มีเดือน 12"), db_session)
+        text = out["alert_text"]
+        assert text.startswith("แจ้งยกเลิกใบเงินสดย่อย\n\n" + sent_back.form_id + " ยอด 1,640.00 บาท")
+        assert f"รอบ {sent_round['batch_no']}" in text and "เหตุผล: DD ไม่มีเดือน 12" in text
+
+    def test_accounting_sees_the_alert_no_ack_needed(self, db_session, sent_back, monkeypatch):
+        monkeypatch.setattr(R, "_is_finance_staff", lambda db, eid: eid == "80001")
+        R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="ไม่เบิกแล้ว"), db_session)
+        items = R.list_cancel_alerts(employee_id="80001", db=db_session)["items"]
+        assert [i["form_id"] for i in items] == [sent_back.form_id]
+        assert items[0]["reason"] == "ไม่เบิกแล้ว" and items[0]["cancelled_by"] == "55555" and items[0]["cancelled_at"]
+        assert "ack_at" not in items[0]
+
+    def test_old_alerts_drop_off_after_30_days(self, db_session, sent_back, monkeypatch):
+        monkeypatch.setattr(R, "_is_finance_staff", lambda db, eid: True)
+        R.cancel_claim(sent_back.form_id, CancelIn(employee_id="55555", reason="x"), db_session)
+        sent_back.cancel_alert_at = datetime.now(timezone.utc) - timedelta(days=31)
+        db_session.flush()
+        assert R.list_cancel_alerts(employee_id="80001", db=db_session)["items"] == []
+
+    def test_only_accounting_reads_alerts(self, db_session, sent_back, monkeypatch):
+        monkeypatch.setattr(R, "_is_finance_staff", lambda db, eid: False)
+        with pytest.raises(HTTPException) as exc:
+            R.list_cancel_alerts(employee_id="55555", db=db_session)
+        assert exc.value.status_code == 403
+
+    def test_org_admin_sees_the_button_and_can_cancel(self, db_session, sent_back):
+        assert R.get_claim(sent_back.form_id, employee_id="680043", db=db_session)["can_org_cancel"] is True
+        out = R.cancel_claim(sent_back.form_id, CancelIn(employee_id="680043", reason="บัญชีไม่รับ"), db_session)
+        assert out["status"] == L.CANCELLED
+
+    def test_someone_else_still_cannot_cancel(self, db_session, sent_back):
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(sent_back.form_id, CancelIn(employee_id="77777", reason="x"), db_session)
+        assert exc.value.status_code == 403
+
+    def test_a_claim_waiting_for_accounting_cannot_be_cancelled(self, db_session, claim, sent_round, monkeypatch):
+        monkeypatch.setattr(R, "_holder_covers", lambda *a, **k: True)
+        R.clear_approve_round(sent_round["id"], RoundActionIn(employee_id="600100"), db_session)
+        with pytest.raises(HTTPException) as exc:
+            R.cancel_claim(claim.form_id, CancelIn(employee_id="680043", reason="x"), db_session)
+        assert exc.value.status_code == 409
 
 
 class TestTheNumberIsTheOnlyNumber:
