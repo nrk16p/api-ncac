@@ -1205,3 +1205,80 @@ def test_qa_new_rule_refund_and_zero_still_follow_the_request(api):
     a.clear(fid, [0])
     ca = a.detail(fid)["clear_approval"]
     assert (ca["clause"], ca["total_steps"], ca["request_clause"]) == ("6.5", 2, "6.5")
+
+
+# ================================================================ คำนวณชั้นเคลียร์ใหม่ทีละใบ (24/12/2026, ADV-2612-042)
+
+def _approved_under_old_rule(a, approver=LEAD):
+    """ใบขอ 4,000 (6.6) เคลียร์ 1,500 อนุมัติครบที่ 6.6 แล้วยอดใช้จริงเป็น 6,000 (6.5) แบบใบที่ผ่านก่อน deploy"""
+    fid = a.paid_advance(4000)
+    a.clear(fid, [1500])
+    a.put(fid, "clear-approve", {"action_by": approver})
+    assert a.status(fid) == "AWAITING_REVIEW"
+    db = a.Session()
+    try:
+        db.query(FinAdvance).filter(FinAdvance.form_id == fid).update({"amount_actual": 6000})
+        db.commit()
+    finally:
+        db.close()
+    return fid
+
+
+def test_reclear_tier_dry_run_writes_nothing(api):
+    from scripts.finance.reclear_tier import retier
+    a = api
+    fid = _approved_under_old_rule(a)
+    db = a.Session()
+    try:
+        out = retier(db, fid)
+    finally:
+        db.close()
+    assert (out["result"], out["new_clause"], out["pending_step"], out["pending_level"]) == ("would_reopen", "6.5", 2, 5)
+    assert a.status(fid) == "AWAITING_REVIEW"
+
+
+def test_reclear_tier_reopens_at_the_missing_step_only(api):
+    from scripts.finance.reclear_tier import retier
+    a = api
+    fid = _approved_under_old_rule(a)
+    db = a.Session()
+    try:
+        assert retier(db, fid, execute=True)["result"] == "reopened"
+    finally:
+        db.close()
+    assert a.status(fid) == "CLEARING_APPROVAL"
+    ca = a.detail(fid)["clear_approval"]
+    assert (ca["step"], ca["total_steps"], ca["clause"], ca["required_level"]) == (2, 2, "6.5", 5)
+    q = a.c.get("/finance/clear-approvals/pending", params={"employee_id": MGR}).json()
+    assert [(x["form_id"], x["step"]) for x in q if x["form_id"] == fid] == [(fid, 2)]
+    a.put(fid, "clear-approve", {"action_by": ASM}, expect=403)  # lv4 ไม่ถึง lv5
+    assert a.put(fid, "clear-approve", {"action_by": MGR})["status"] == "AWAITING_REVIEW"
+    db = a.Session()
+    try:
+        assert retier(db, fid)["result"] == "no_change"  # รันซ้ำไม่เปิดอีก
+    finally:
+        db.close()
+
+
+def test_reclear_tier_skips_when_the_approver_already_had_the_level(api):
+    from scripts.finance.reclear_tier import retier
+    a = api
+    fid = _approved_under_old_rule(a, approver=MGR)  # lv5 กดขั้น 1 ไว้แล้ว ถึงขั้น 2 ของ 6.5 อยู่แล้ว
+    db = a.Session()
+    try:
+        assert retier(db, fid, execute=True)["result"] == "already_covered"
+    finally:
+        db.close()
+    assert a.status(fid) == "AWAITING_REVIEW"
+
+
+def test_reclear_tier_leaves_other_states_alone(api):
+    from scripts.finance.reclear_tier import retier
+    a = api
+    fid = a.paid_advance(4000)
+    db = a.Session()
+    try:
+        assert retier(db, fid, execute=True)["result"] == "skip_not_waiting_for_accounting"
+        assert retier(db, "ADV-NOPE")["result"] == "not_found"
+    finally:
+        db.close()
