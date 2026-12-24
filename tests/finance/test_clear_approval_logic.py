@@ -145,29 +145,6 @@ def test_ใช้เกินแต่ไม่ข้ามชั้น_สา�
     assert [s["required_level"] for s in p["steps"]] == [3]
 
 
-# ---- ใช้เฉพาะใบที่ยื่นหลังวันเริ่ม (ผู้ใช้สั่ง 19/12/2026 "ไม่นับของเดิม คิดเฉพาะของใหม่หลัง deploy") ----
-from datetime import datetime  # noqa: E402
-
-
-def test_วันเริ่มเวลาไทย_แปลงเป็น_UTC_แบบในฐาน():
-    assert cl.parse_actual_from("2026-12-22T08:00") == datetime(2026, 12, 22, 1, 0)
-    assert cl.parse_actual_from("2026-12-22T08:00+07:00") == datetime(2026, 12, 22, 1, 0)
-
-
-def test_ไม่ตั้งวันเริ่มหรืออ่านไม่ออก_ปิดกติกาใหม่():
-    assert cl.parse_actual_from(None) is None
-    assert cl.parse_actual_from("  ") is None
-    assert cl.parse_actual_from("พรุ่งนี้") is None
-    assert not cl.actual_rule_applies(datetime(2027, 1, 1), None)
-
-
-def test_ใบที่ยื่นก่อนวันเริ่มใช้กติกาเดิม_ตั้งแต่วันเริ่มใช้กติกาใหม่():
-    start = datetime(2026, 12, 22, 1, 0)
-    assert not cl.actual_rule_applies(datetime(2026, 12, 22, 0, 59), start)
-    assert cl.actual_rule_applies(datetime(2026, 12, 22, 1, 0), start)
-    assert not cl.actual_rule_applies(None, start)
-
-
 # ---- อนุมัติซ้ำเฉพาะตอนชั้นขยับขึ้น (ผู้ใช้สั่ง 19/12/2026) ----
 
 def test_ชั้นขยับขึ้น_ต้องอนุมัติใหม่():
@@ -185,12 +162,3 @@ def test_ยังไม่เคยผ่าน_หรือหาข้อไ�
     assert cl.needs_reapproval(None, "6.6", TIERS) is True
     assert cl.needs_reapproval("9.9", "6.6", TIERS) is True
     assert cl.needs_reapproval("6.6", "9.9", TIERS) is True
-
-
-def test_ไม่ตั้ง_env_ใช้วันเริ่มในโค้ด_กติกาเปิดเลย():
-    """ผู้ใช้ไม่อยากตั้ง env (19/12/2026): ไม่ตั้งหรือพิมพ์ผิด → ใช้ ACTUAL_FROM_DEFAULT"""
-    default = cl.parse_actual_from(cl.ACTUAL_FROM_DEFAULT)
-    assert default == datetime(2026, 12, 19, 4, 17)
-    assert cl.actual_from(None) == default
-    assert cl.actual_from("22/12/2026") == default
-    assert cl.actual_from("2027-01-01T08:00") == datetime(2027, 1, 1, 1, 0)

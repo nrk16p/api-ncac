@@ -5,8 +5,7 @@
 - ขั้นอนุมัติ **อย่างน้อยเท่าตอนขอเบิก** คิดจากยอดในใบขอ ใช้น้อยกว่าหรือใช้ 0 ก็ต้องผ่านชั้นเดิม
   (ผู้ใช้สั่ง 26/10/2026 · เดิม 19/10 ตัดชั้นด้วยยอดที่ใช้จริง)
 - ใช้เกินยอดขอจนข้ามชั้น TOA → ขั้นขยับขึ้นตามยอดใช้จริง (ผู้ใช้สั่ง 19/12/2026) ดู clear_amount
-  ใช้เฉพาะใบที่ยื่นขอเบิกตั้งแต่ ACTUAL_FROM_DEFAULT (เวลาไทย) ใบเดิมในระบบใช้กติกาเดิม
-  ผู้ใช้ไม่อยากตั้ง env (19/12/2026) จึงฝังเวลาเริ่มไว้ในโค้ด · env CLEAR_TOA_ACTUAL_FROM ใช้เลื่อนวันได้ถ้าจำเป็น
+  ใช้กับทุกการเคลียร์ ไม่ดูว่าใบขอยื่นวันไหน (ผู้ใช้สั่ง 24/12/2026 · เดิม 19/12 จำกัดเฉพาะใบที่ยื่นหลัง 19/12 11:17)
 - ขั้นตอนเหมือนตอนขอเบิกทุกอย่าง: ไล่ขั้นตาม TOA และขั้นพิเศษแผนกบัญชี
 - บัญชีส่งกลับแก้ไข แล้วผู้เบิกแก้ส่งใหม่ → ขึ้นอนุมัติใหม่ **เฉพาะตอนยังไม่เคยผ่าน หรือชั้นเปลี่ยน**
 
@@ -14,10 +13,8 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Mapping, Optional
-from zoneinfo import ZoneInfo
 
 from services.finance import approval_logic as rules
 from services.finance.advance_logic import AdvanceRuleError, InvalidTransition, NotAllowed
@@ -29,39 +26,6 @@ NOT_ELIGIBLE = "คุณไม่มีอำนาจอนุมัติก�
 ALREADY_APPROVED = "คุณอนุมัติขั้นนี้ไปแล้ว"
 NOT_PENDING = "รายการนี้ไม่ได้รออนุมัติการเคลียร์"
 REJECT_REMARK_REQUIRED = "กรุณาระบุเหตุผลที่ไม่อนุมัติการเคลียร์"
-
-
-BKK = ZoneInfo("Asia/Bangkok")
-
-
-def parse_actual_from(raw: Optional[str]) -> Optional[datetime]:
-    """env CLEAR_TOA_ACTUAL_FROM เช่น "2026-12-22T08:00" (เวลาไทย) → naive UTC แบบเดียวกับ created_at ในฐาน
-    ว่างหรืออ่านไม่ออก → None = ปิดกติกาใหม่"""
-    text = (raw or "").strip()
-    if not text:
-        return None
-    try:
-        at = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=BKK)
-    return at.astimezone(timezone.utc).replace(tzinfo=None)
-
-
-ACTUAL_FROM_DEFAULT = "2026-12-19T11:17"  # เวลาไทยตอนตกลงกติกานี้ ใบที่ยื่นหลังจากนี้ใช้กติกาใหม่
-
-
-def actual_from(raw: Optional[str]) -> datetime:
-    """วันเริ่มกติกาใช้เกินแล้วขยับชั้น — env ถ้าตั้งและอ่านออก ไม่งั้นใช้ค่าในโค้ด (เปิดเสมอหลัง deploy)"""
-    return parse_actual_from(raw) or parse_actual_from(ACTUAL_FROM_DEFAULT)
-
-
-def actual_rule_applies(request_created_at: Optional[datetime], start: Optional[datetime]) -> bool:
-    """ใบนี้ใช้กติกาใช้เกินแล้วขยับชั้นไหม — เฉพาะใบที่ยื่นขอเบิกตั้งแต่วันเริ่ม (ผู้ใช้สั่ง 19/12/2026)"""
-    if start is None or request_created_at is None:
-        return False
-    return request_created_at >= start
 
 
 def clear_amount(requested, actual):

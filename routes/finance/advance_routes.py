@@ -728,17 +728,15 @@ def _queue_clear_pending(background_tasks, db: Session, sub, info, ctx, step, **
 def _clear_plan(db: Session, sub):
     """สายอนุมัติของการเคลียร์ คิดจากยอดในใบขอ ใช้น้อยกว่าก็ชั้นเดิม (ผู้ใช้สั่ง 26/10/2026)
     ใช้เกินยอดขอจนข้ามชั้น TOA → คิดจากยอดใช้จริง ขั้นขยับขึ้น (ผู้ใช้สั่ง 19/12/2026)
-    เฉพาะใบที่ยื่นขอเบิกตั้งแต่ clr.ACTUAL_FROM_DEFAULT (หรือ env CLEAR_TOA_ACTUAL_FROM) — ใบเดิมในระบบไม่นับ
+    ใช้กับทุกใบ ไม่ดูวันที่ยื่นขอ (ผู้ใช้สั่ง 24/12/2026)
     ตอนส่งเคลียร์ adv.amount_actual ถูกตั้งค่าใหม่ใน session ก่อนเรียก จึงได้ยอดล่าสุดเสมอ"""
     ctx = approval_repo.load_context(db, fresh=True)
     ctx = approval_repo.ensure_people(db, ctx, sub.created_by)
     amount = approval_repo._amount_of(db, sub.id)
     if amount is None:
         raise logic.AdvanceRuleError("ไม่พบยอดเงินในใบคำขอเบิก จึงหาผู้อนุมัติการเคลียร์ไม่ได้")
-    start = clr.actual_from(os.getenv("CLEAR_TOA_ACTUAL_FROM"))
-    if clr.actual_rule_applies(sub.created_at, start):  # ใบเดิมก่อนวันเริ่ม ใช้ยอดขออย่างเดียวเหมือนเดิม
-        adv = db.query(FinAdvance).filter(FinAdvance.submission_id == sub.id).first()
-        amount = clr.clear_amount(amount, adv.amount_actual if adv is not None else None)
+    adv = db.query(FinAdvance).filter(FinAdvance.submission_id == sub.id).first()
+    amount = clr.clear_amount(amount, adv.amount_actual if adv is not None else None)
     return clr.plan(ctx.tiers, ctx.people, ctx.mappings, sub.created_by, amount), ctx
 
 
