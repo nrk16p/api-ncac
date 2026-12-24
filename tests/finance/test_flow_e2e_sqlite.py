@@ -1282,3 +1282,23 @@ def test_reclear_tier_leaves_other_states_alone(api):
         assert retier(db, "ADV-NOPE")["result"] == "not_found"
     finally:
         db.close()
+
+
+def test_reclear_tier_send_mail_reaches_the_new_step(api):
+    """--send-mail: อีเมลรอท่านอนุมัติการเคลียร์ถึงผู้อนุมัติขั้นที่เปิดใหม่ CC ผู้เบิก"""
+    import asyncio
+
+    from fastapi import BackgroundTasks
+
+    from scripts.finance.reclear_tier import retier
+    a = api
+    fid = _approved_under_old_rule(a)
+    a.mails()
+    bt = BackgroundTasks()
+    db = a.Session()
+    try:
+        assert retier(db, fid, execute=True, background_tasks=bt)["result"] == "reopened"
+    finally:
+        db.close()
+    asyncio.run(bt())
+    assert_mails(a.mails(), {summary(fid, "รอท่านอนุมัติการเคลียร์"): ([email_of(MGR)], [email_of(REQ)])})
