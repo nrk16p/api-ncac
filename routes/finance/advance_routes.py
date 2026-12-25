@@ -248,6 +248,8 @@ def get_advance(form_id: str, db: Session = Depends(get_db)):
                 "required_level": clr.step_spec(info, step)["required_level"],
                 # ข้อ TOA ตามยอดขอ — ต่างจาก clause เมื่อใช้เกินจนข้ามชั้น (19/12/2026) หน้าเว็บบอกผู้อนุมัติ
                 "request_clause": clr.clause_for(ctx.tiers, detail["request"]["amount"]),
+                # คนที่รออนุมัติขั้นนี้ (ชุดเดียวกับที่ได้อีเมล) — หน้าเว็บใช้บอกว่ารอใคร + ข้อความตาม LINE (25/12/2026)
+                "approvers": _clear_approver_names(db, sub, info, ctx, step),
             }
         except logic.AdvanceRuleError:
             pass
@@ -693,10 +695,8 @@ def clear_advance(form_id: str, body: ClearIn, background_tasks: BackgroundTasks
     return detail
 
 
-def _clear_approver_emails(db: Session, sub, info, ctx, step) -> list:
-    """อีเมลคนที่อนุมัติการเคลียร์ขั้นนี้ได้ — กติกาเดียวกับอีเมลขออนุมัติเบิก (หยุดที่ระดับผู้จัดการ ไม่รวมคนที่กดขั้นก่อน)"""
-    from models.user_model import User
-
+def _clear_step_approvers(db: Session, sub, info, ctx, step) -> list:
+    """คนที่ควรตามให้อนุมัติการเคลียร์ขั้นนี้ — กติกาเดียวกับอีเมลขออนุมัติเบิก (หยุดที่ระดับผู้จัดการ ไม่รวมคนที่กดขั้นก่อน)"""
     spec = clr.step_spec(info, step)
     requester = ctx.people.get(sub.created_by)
     if requester is None:
@@ -705,7 +705,21 @@ def _clear_approver_emails(db: Session, sub, info, ctx, step) -> list:
                                                  ctx.mappings, _clear_round_approvers(db, sub.form_id),
                                                  spec.get("approver"))
     eligible = approval_rules.notify_approvers(eligible, spec["required_level"], requester, spec.get("approver"))
-    eligible.sort(key=lambda p: (p["level"], p["employee_id"]))
+    return sorted(eligible, key=lambda p: (p["level"], p["employee_id"]))
+
+
+def _clear_approver_names(db: Session, sub, info, ctx, step) -> list:
+    ids = [p["employee_id"] for p in _clear_step_approvers(db, sub, info, ctx, step)]
+    details = repo.people_by_employee_id(db, ids)
+    return [{"employee_id": eid, **{k: (details.get(eid) or {}).get(k) for k in ("name", "position", "department")}}
+            for eid in ids]
+
+
+def _clear_approver_emails(db: Session, sub, info, ctx, step) -> list:
+    """อีเมลคนที่อนุมัติการเคลียร์ขั้นนี้ได้"""
+    from models.user_model import User
+
+    eligible = _clear_step_approvers(db, sub, info, ctx, step)
     ids = [p["id"] for p in eligible if p.get("id") is not None]
     by_id = {u.id: u.email for u in db.query(User).filter(User.id.in_(ids)).all()} if ids else {}
     return [by_id.get(p.get("id")) for p in eligible if by_id.get(p.get("id"))]

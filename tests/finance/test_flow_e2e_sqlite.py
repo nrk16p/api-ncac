@@ -369,6 +369,11 @@ def assert_mails(got, expected):
 
 # ================================================================ 1. happy path (refund)
 
+def clear_plan(a, fid):
+    """clear_approval without the people list (asserted on its own in the happy path)"""
+    return {k: v for k, v in a.detail(fid)["clear_approval"].items() if k != "approvers"}
+
+
 def test_happy_path_refund(api):
     a = api
     fid = a.submit(12000)
@@ -441,8 +446,10 @@ def test_happy_path_refund(api):
     d = a.clear(fid, [5000, 4500])
     assert d["status"] == "CLEARING_APPROVAL"
     assert (d["fin"]["amount_actual"], d["fin"]["settle_amount"]) == (9500.0, 2500.0)
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+    assert clear_plan(a, fid) == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
                                               "request_clause": "6.5"}
+    who = a.detail(fid)["clear_approval"]["approvers"]  # same people as the mail below
+    assert [p["employee_id"] for p in who] == [LEAD] and who[0]["name"]
     got = a.mails("6 clear 9,500 (refund 2,500)", fid)
     assert_mails(got, {
         # รออนุมัติเคลียร์ยังไม่ถึงบัญชี ไม่ CC accountbkk (ผู้ใช้สั่ง 17/11/2026)
@@ -461,6 +468,7 @@ def test_happy_path_refund(api):
     d = a.put(fid, "clear-approve", {"action_by": LEAD})
     assert d["status"] == "CLEARING_APPROVAL"
     assert a.detail(fid)["clear_approval"]["step"] == 2
+    assert [p["employee_id"] for p in a.detail(fid)["clear_approval"]["approvers"]] == [MGR]
     got = a.mails("7a clear-approve step 1 (LEAD)", fid)
     assert_mails(got, {summary(fid, "รอท่านอนุมัติการเคลียร์"): ([email_of(MGR)], [email_of(REQ)])})
     a.put(fid, "clear-approve", {"action_by": LEAD}, expect=403)  # the step-1 approver cannot take step 2
@@ -827,7 +835,7 @@ def test_send_back_then_reclear_skips_a_second_approval(api):
     a.mails()
     d = a.clear(fid, [6000], settle_date=False)
     assert d["status"] == "CLEARING_APPROVAL"
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+    assert clear_plan(a, fid) == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
                                               "request_clause": "6.6"}
     assert set(a.mails()) == {summary(fid, "ส่งเคลียร์เงินแล้ว"), summary(fid, "รอท่านอนุมัติการเคลียร์")}
 
@@ -839,7 +847,7 @@ def test_clear_over_the_request_moves_up_a_tier(api):
     fid = a.paid_advance(4000)
     d = a.clear(fid, [6000], settle_date=False)
     assert d["status"] == "CLEARING_APPROVAL"
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+    assert clear_plan(a, fid) == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
                                               "request_clause": "6.6"}
     q = a.c.get("/finance/clear-approvals/pending", params={"employee_id": LEAD}).json()
     assert [(x["form_id"], x["step"], x["total_steps"]) for x in q] == [(fid, 1, 2)]
@@ -867,7 +875,7 @@ def test_old_request_also_moves_up_a_tier(api):
     _backdate(a, fid)
     d = a.clear(fid, [6000], settle_date=False)
     assert d["status"] == "CLEARING_APPROVAL"
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+    assert clear_plan(a, fid) == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
                                               "request_clause": "6.6"}
     assert a.put(fid, "clear-approve", {"action_by": LEAD})["status"] == "CLEARING_APPROVAL"
     assert a.put(fid, "clear-approve", {"action_by": MGR})["status"] == "AWAITING_REVIEW"
@@ -911,7 +919,7 @@ def test_clear_with_zero_spent_still_goes_through_the_request_steps(api):
 
     d = a.clear(fid, [0], who="F010")
     assert d["status"] == "CLEARING_APPROVAL"
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.6", "required_level": 3,
+    assert clear_plan(a, fid) == {"step": 1, "total_steps": 2, "clause": "6.6", "required_level": 3,
                                               "request_clause": "6.6"}
     got = a.mails()
     assert set(got[summary(fid, "รอท่านอนุมัติการเคลียร์")]["to"]) == {email_of(x) for x in ("F001", "F003", "F004", "F005")}
@@ -929,7 +937,7 @@ def test_clear_spending_less_keeps_the_request_steps(api):
     fid = a.paid_advance(12000, approver=MGR)
     d = a.clear(fid, [1000])
     assert d["status"] == "CLEARING_APPROVAL"
-    assert a.detail(fid)["clear_approval"] == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
+    assert clear_plan(a, fid) == {"step": 1, "total_steps": 2, "clause": "6.5", "required_level": 3,
                                               "request_clause": "6.5"}
     q = a.c.get("/finance/clear-approvals/pending", params={"employee_id": LEAD}).json()
     assert [(x["form_id"], x["step"], x["total_steps"], x["clause"]) for x in q] == [(fid, 1, 2, "6.5")]
