@@ -13,6 +13,8 @@ class FundCreate(BaseModel):
     division_code: str = Field(min_length=2, max_length=8)
     holder_employee_id: str = Field(min_length=1, max_length=50)
     fund_limit: Optional[Decimal] = Field(default=None, ge=0)
+    # แผนกผู้เบิก (departments.department_id) · ไม่ใส่ = ทุกแผนกของฝ่าย
+    claimer_department_id: Optional[int] = Field(default=None, ge=1)
     is_active: bool = True
     updated_by: Optional[str] = None
 
@@ -20,6 +22,8 @@ class FundCreate(BaseModel):
 class FundUpdate(BaseModel):
     holder_employee_id: Optional[str] = Field(default=None, min_length=1, max_length=50)
     fund_limit: Optional[Decimal] = Field(default=None, ge=0)
+    # ส่ง null = กลับเป็นทุกแผนกของฝ่าย · ไม่ส่งช่องนี้ = ไม่แก้ (route ใช้ exclude_unset)
+    claimer_department_id: Optional[int] = Field(default=None, ge=1)
     is_active: Optional[bool] = None
     updated_by: Optional[str] = None
 

@@ -435,19 +435,36 @@ def division_allowed(expense_type: str | None, division_code: str | None) -> boo
 ACCOUNTING_DIVISION = "A04"  # ฝ่ายบัญชีและการเงิน — วงเงินสำรองของสาขา
 
 
-def locked_fund(funds, cost_center: str | None, expense_type: str | None):
+def _claimer_department(fund):
+    return getattr(fund, "claimer_department_id", None)
+
+
+def _own_fund(funds, division: str, department_id):
+    """วงของฝ่ายนี้: วงที่ผูกแผนกของผู้เบิกก่อน แล้วค่อยวงที่ไม่ผูกแผนก (ทุกแผนกของฝ่าย)
+    วงที่ผูกแผนกอื่นไว้ ไม่ใช่ของผู้เบิกคนนี้ (ผู้ใช้สั่ง 30/12/2026 ศลบ ยานยนต์ แยกวงตาม org)"""
+    same = [f for f in funds if f.division_code == division]
+    if department_id is not None:
+        hit = next((f for f in same if _claimer_department(f) == department_id), None)
+        if hit is not None:
+            return hit
+    return next((f for f in same if _claimer_department(f) is None), None)
+
+
+def locked_fund(funds, cost_center: str | None, expense_type: str | None, department_id: int | None = None):
     """วงเงินที่ล็อกให้ผู้เบิก (ผู้ใช้สั่ง 7/11/2026 "Lock master ตามแผนกกับผู้ถือวงเงิน ไม่มีใช้วงเงินของบัญชี ยึดแผนกและสาขา")
-    cost_center เช่น 3B02 = สาขา 03 แผนก B02 · 1) วงเงินสาขา+แผนกเดียวกัน 2) ไม่มี → วงเงิน A04 สาขาเดียวกัน 3) None
+    cost_center เช่น 3B02 = สาขา 03 แผนก B02 · department_id = แผนก HR ของผู้เบิก (users.department_id)
+    1) วงเงินสาขา+ฝ่ายเดียวกันที่ผูกแผนกของผู้เบิก 2) วงสาขา+ฝ่ายเดียวกันที่ไม่ผูกแผนก
+    3) ไม่มี → วงเงิน A04 สาขาเดียวกัน 4) None
     กติกาเดียวกับ FE lib/finance/petty-cost-centers.ts lockedFundFor — แก้ต้องแก้ทั้งสองที่"""
     code = (cost_center or "").strip()
     if len(code) < 4 or not code[0].isdigit():
         return None
     branch, division = f"0{code[0]}", code[1:]
     in_branch = [f for f in funds if f.branch_code == branch and f.is_active and division_allowed(expense_type, f.division_code)]
-    own = next((f for f in in_branch if f.division_code == division), None)
+    own = _own_fund(in_branch, division, department_id)
     if own is not None:
         return own
-    return next((f for f in in_branch if f.division_code == ACCOUNTING_DIVISION), None)
+    return _own_fund(in_branch, ACCOUNTING_DIVISION, department_id)
 
 
 def hard_keys_by_payee(keys) -> bool:

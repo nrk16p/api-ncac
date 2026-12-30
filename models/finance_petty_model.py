@@ -36,6 +36,8 @@ class FinPettyFund(Base):
     division_code = Column(String(8), nullable=False)
     holder_employee_id = Column(String(50), nullable=False)
     fund_limit = Column(Numeric(12, 2))
+    # แผนกผู้เบิกที่ใช้วงนี้ (departments.department_id) · NULL = ทุกแผนกของฝ่าย (ผู้ใช้สั่ง 30/12/2026)
+    claimer_department_id = Column(Integer)
     is_active = Column(Boolean, nullable=False, default=True, server_default="true")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())

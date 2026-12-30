@@ -43,7 +43,7 @@ def list_funds(db: Session, holder: Optional[str] = None, active_only: bool = Tr
         if keys:
             cond = or_(cond, tuple_(FinPettyFund.branch_code, FinPettyFund.division_code).in_(keys))
         q = q.filter(cond)
-    return q.order_by(FinPettyFund.branch_code, FinPettyFund.division_code).all()
+    return q.order_by(FinPettyFund.branch_code, FinPettyFund.division_code, FinPettyFund.id).all()
 
 
 def get_fund(db: Session, fund_id: int) -> Optional[FinPettyFund]:
@@ -935,6 +935,17 @@ def employee_names(db: Session, employee_ids) -> dict[str, str]:
         if emp and name:
             out[str(emp)] = name
     return out
+
+
+def department_names(db: Session, department_ids) -> dict[int, str]:
+    """ชื่อแผนก (ไทย) ตาม department_id · ไม่มีในตาราง = ไม่มีใน dict"""
+    wanted = {int(d) for d in department_ids if d is not None}
+    if not wanted:
+        return {}
+    from models.user_model import Department
+    rows = (db.query(Department.department_id, Department.department_name_th)
+            .filter(Department.department_id.in_(wanted)).all())
+    return {int(did): name for did, name in rows if name}
 
 
 def employee_department(db: Session, employee_id: Optional[str]) -> Optional[int]:

@@ -29,12 +29,23 @@ def _type_dict(t) -> dict:
             "sort_order": t.sort_order, "is_active": t.is_active, "spec": t.spec}
 
 
-def _fund_dict(f, names: dict | None = None) -> dict:
+def _fund_dict(f, names: dict | None = None, departments: dict | None = None) -> dict:
     return {"id": f.id, "branch_code": f.branch_code, "division_code": f.division_code,
             "holder_employee_id": f.holder_employee_id,
             "holder_name": (names or {}).get(f.holder_employee_id),
             "fund_limit": float(f.fund_limit) if f.fund_limit is not None else None,
+            "claimer_department_id": f.claimer_department_id,
+            "claimer_department_name": (departments or {}).get(f.claimer_department_id),
             "is_active": f.is_active}
+
+
+def _funds_out(db: Session, rows) -> list[dict]:
+    names = repo.employee_names(db, [f.holder_employee_id for f in rows])
+    departments = repo.department_names(db, [f.claimer_department_id for f in rows])
+    return [_fund_dict(f, names, departments) for f in rows]
+
+
+_FUND_TAKEN = "สาขาและแผนกนี้มีวงเงินที่เปิดอยู่แล้ว ถ้าจะแยกวง ให้เลือกแผนกผู้เบิกให้ต่างจากวงเดิม"
 
 
 @router.get("/expense-types")
@@ -63,9 +74,7 @@ def list_funds(holder: Optional[str] = Query(default=None), active: bool = True,
                db: Session = Depends(get_db)):
     if holder and _is_super(holder):
         holder = None  # ผู้ดูแลทดสอบเห็นทุกวงเงินในหน้าเจ้าของเงินสด
-    rows = repo.list_funds(db, holder=holder, active_only=active)
-    names = repo.employee_names(db, [f.holder_employee_id for f in rows])
-    return [_fund_dict(f, names) for f in rows]
+    return _funds_out(db, repo.list_funds(db, holder=holder, active_only=active))
 
 
 @router.post("/funds", status_code=201)
@@ -73,10 +82,10 @@ def create_fund(payload: FundCreate, db: Session = Depends(get_db)):
     data = payload.model_dump(exclude={"updated_by"})
     try:
         fund = repo.create_fund(db, data, payload.updated_by or "")
-        return _fund_dict(fund, repo.employee_names(db, [fund.holder_employee_id]))
+        return _funds_out(db, [fund])[0]
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="สาขาและแผนกนี้มีกองทุนอยู่แล้ว")
+        raise HTTPException(status_code=409, detail=_FUND_TAKEN)
 
 
 @router.put("/funds/{fund_id}")
@@ -84,9 +93,13 @@ def update_fund(fund_id: int, payload: FundUpdate, db: Session = Depends(get_db)
     data = payload.model_dump(exclude_unset=True, exclude={"updated_by"})
     try:
         fund = repo.update_fund(db, fund_id, data, payload.updated_by or "")
-        return _fund_dict(fund, repo.employee_names(db, [fund.holder_employee_id]))
+        return _funds_out(db, [fund])[0]
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except IntegrityError:
+        # เปิดวงที่ปิดไว้ หรือเปลี่ยนแผนกผู้เบิกจนชนวงที่เปิดอยู่
+        db.rollback()
+        raise HTTPException(status_code=409, detail=_FUND_TAKEN)
 
 
 # ---------------------------- claims ----------------------------
@@ -192,14 +205,20 @@ def _require_locked_fund(db: Session, payload: ClaimIn, fund) -> None:
     # ผู้เบิกกดยืนยันเลือกวงเงินอื่นเองบนหน้าเว็บ (Bew 2/12/2026) — ยังคุมแผนกตามประเภทที่ด่าน division_allowed ข้างบน
     if payload.fund_override:
         return
-    want = L.locked_fund(repo.list_funds(db, active_only=True), payload.cost_center, payload.expense_type)
+    want = L.locked_fund(repo.list_funds(db, active_only=True), payload.cost_center, payload.expense_type,
+                         repo.employee_department(db, payload.created_by))
     if want is None:
         raise HTTPException(status_code=422, detail=(
             f"สาขาของ {payload.cost_center} ไม่มีวงเงินของแผนกนี้และไม่มีวงเงินบัญชีที่เบิกประเภทนี้ได้ ติดต่อฝ่ายบัญชี"))
     if want.id != fund.id:
+        names = repo.employee_names(db, [want.holder_employee_id, fund.holder_employee_id])
+
+        def label(f) -> str:
+            holder = names.get(f.holder_employee_id) or f.holder_employee_id
+            return f"{f.branch_code}/{f.division_code} ของ {holder}"
         raise HTTPException(status_code=422, detail=(
-            f"ใบของแผนก {payload.cost_center} ต้องเบิกจากวงเงิน {want.branch_code}/{want.division_code} "
-            f"ที่ระบบล็อกไว้ ไม่ใช่วงเงิน {fund.branch_code}/{fund.division_code}"))
+            f"ใบของแผนก {payload.cost_center} ต้องเบิกจากวงเงิน {label(want)} "
+            f"ที่ระบบล็อกไว้ ไม่ใช่วงเงิน {label(fund)}"))
 
 
 def _check_claim_rules(expense_type: str, items: list[dict]) -> None:
